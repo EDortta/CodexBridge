@@ -30,7 +30,9 @@ def test_worker_refuses_repeated_receipt(tmp_path, monkeypatch):
 
 
 def test_worker_refuses_arbitrary_stage(tmp_path, monkeypatch):
-    monkeypatch.setattr(probe, "ROOT", tmp_path / "state")
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    monkeypatch.setattr(probe, "ROOT", state)
     outside = tmp_path / "other"
     outside.mkdir(mode=0o700)
     with pytest.raises(probe.ProbeError, match="unexpected_stage"):
