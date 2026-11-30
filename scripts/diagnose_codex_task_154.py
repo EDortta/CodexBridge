@@ -43,7 +43,7 @@ def main() -> int:
     # Only allow-listed nonsecret keys enter the child CLI environment.
     try:
         raw = Path(f"/proc/{pid}/environ").read_bytes()
-        pairs = (segment.split(b"=", 1) for segment in raw.split(b"\\0") if b"=" in segment)
+        pairs = (segment.split(b"=", 1) for segment in raw.split(bytes([0])) if b"=" in segment)
         runtime = {k.decode(errors="replace"): v.decode(errors="replace") for k, v in pairs}
     except (OSError, ValueError):
         mark("PROCESS_ENV", "UNAVAILABLE")
