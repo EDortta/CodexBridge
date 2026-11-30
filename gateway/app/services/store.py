@@ -56,6 +56,7 @@ from gateway.app.services.artifact_types import (
     normalize_fingerprint,
 )
 from gateway.app.services.audit import record_event
+from gateway.app.services.task_error_codes import task_failure_code
 from gateway.app.services.conversation_types import (
     MAX_ATTACHMENT_ID_LENGTH,
     MAX_ATTACHMENTS_PER_MESSAGE,
@@ -2551,6 +2552,11 @@ async def store_result(session: AsyncSession, task_id: str, result: dict, final_
     if task is None:
         raise ValueError("unknown_task")
     task.result_json = json.dumps(result, ensure_ascii=True)
+    # Preserve a categorical reason even for pre-runner refusals that emitted
+    # neither subprocess logs nor a return_code. Never persist raw error text
+    # in last_error, which is exposed through MCP status.
+    if final_state == TaskState.FAILED:
+        task.last_error = task_failure_code(result.get("error"))
     task.command_json = json.dumps(result.get("command", []), ensure_ascii=True)
     # `provider_run_ref` is the engine-neutral name (WK-20260830); the `or`
     # keeps a not-yet-upgraded codex agent -- which still only ever sends
