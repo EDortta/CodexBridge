@@ -275,7 +275,7 @@ class CodexRunner:
                 chunk = await stream.read(8192)
                 if not chunk:
                     break
-                pieces = chunk.split(b"\\n")
+                pieces = chunk.split(b"\n")
                 for index, part in enumerate(pieces):
                     if not dropping:
                         if len(pending) + len(part) > max_line_bytes:
