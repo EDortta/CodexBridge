@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import signal
+import sys
 from pathlib import Path
 
 import pytest
@@ -272,3 +273,53 @@ async def test_run_task_refuses_a_sandbox_value_this_codebase_never_passes() -> 
             send_log=lambda *_: asyncio.sleep(0),
             sandbox="danger-full-access",
         )
+
+
+@pytest.mark.asyncio
+async def test_oversized_ndjson_event_does_not_abort_codex_subprocess(tmp_path: Path, monkeypatch) -> None:
+    """Regression for live task #158: long command-output event >64 KiB.
+
+    The fake process writes an over-limit event AND a smaller valid event
+    in one stream; dropping the first must not swallow the second.
+    """
+    from agent.codex_bridge_agent.runners import codex as codex_module
+
+    async def snapshot(*_args, **_kwargs):
+        return {"diff": "", "modified_files": []}
+
+    async def version():
+        return "mock-codex"
+
+    script = (
+        "import json,sys;"
+        "sys.stdout.write(json.dumps({'type':'large','text':'x'*300000})+'\\n');"
+        "sys.stdout.write(json.dumps({'type':'thread.started','thread_id':'safe-session'})+'\\n');"
+        "sys.stdout.flush()"
+    )
+    runner = CodexRunner(AgentSettings())
+    monkeypatch.setattr(codex_module, "collect_git_snapshot", snapshot)
+    monkeypatch.setattr(runner, "_codex_version", version)
+    monkeypatch.setattr(
+        runner, "_build_command",
+        lambda *_args: [sys.executable, "-c", script],
+    )
+    logs = []
+
+    async def on_log(stream, line):
+        logs.append((stream, line))
+
+    result = await runner.run_task(
+        task_id="oversized-ndjson",
+        project_root=tmp_path,
+        instruction="read files",
+        timeout_seconds=15,
+        continue_session_id=None,
+        send_log=on_log,
+        sandbox="read-only",
+    )
+    assert result["final_state"] == "completed"
+    assert result["return_code"] == 0
+    assert result["codex_session_id"] == "safe-session"
+    assert any("[oversized event omitted]" in line for _, line in logs)
+    assert any("thread.started" in line for _, line in logs)
+    assert not any("x" * 1000 in line for _, line in logs)
