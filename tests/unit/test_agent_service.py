@@ -1410,3 +1410,56 @@ async def test_gh_issue_body_never_reaches_policy_evaluation(tmp_path: Path, mon
     # in the policy-evaluated field -- so this is a real provenance test,
     # not a test that the forge call was simply skipped.
     assert "deploy to production" in runner.instructions[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy_level", "sensitive_approval_granted", "expected_error"),
+    [
+        (None, None, "sensitive_policy_blocked"),
+        ("sensitive", False, "sensitive_policy_blocked"),
+        ("read", True, "sensitive_policy_blocked"),
+        ("sensitive", "true", "sensitive_policy_blocked"),
+        ("sensitive", True, "codex-not-found"),
+    ],
+)
+async def test_sensitive_dispatch_requires_exact_gateway_approval(
+    tmp_path: Path, policy_level, sensitive_approval_granted, expected_error,
+) -> None:
+    """Even an analyze request can mention a sensitive operation in a negation.
+
+    The Agent may execute only when the authenticated Gateway dispatch
+    carries both the persisted policy classification and positive approval.
+    """
+    service = AgentService(AgentSettings())
+    service.projects = {
+        "codexbridge": ProjectRegistration(
+            project_id="codexbridge", name="CodexBridge", path=str(tmp_path),
+        )
+    }
+    service.runners._runners["codex"] = FailingRunner()
+    websocket = DummyWebSocket()
+    payload = {
+        "task_id": "sensitive-1",
+        "project_id": "codexbridge",
+        "instruction": "Read project configuration; do not deploy changes.",
+        "mode": "analyze",
+        "timeout_seconds": 60,
+    }
+    if policy_level is not None:
+        payload["policy_level"] = policy_level
+    if sensitive_approval_granted is not None:
+        payload["sensitive_approval_granted"] = sensitive_approval_granted
+    envelope = AgentEnvelope(
+        message_id="sensitive-dispatch",
+        executor_id="devel3",
+        sent_at=datetime.now(timezone.utc),
+        type=AgentMessageType.TASK_DISPATCH,
+        payload=payload,
+    )
+    await service._handle_dispatch(websocket, envelope)
+    result = AgentEnvelope.model_validate_json(websocket.messages[-1])
+    assert result.type == AgentMessageType.TASK_RESULT
+    assert result.payload["final_state"] == "failed"
+    # The approved case reaches the mocked runner; all others fail earlier.
+    assert result.payload["error"] == expected_error

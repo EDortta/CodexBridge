@@ -11,7 +11,7 @@ from gateway.app.models.entities import AuditEventModel
 from gateway.app.services import store
 from gateway.app.services.audit import record_event
 from gateway.app.services.agent_hub import AgentHub
-from shared.protocol import ExecutorRegistration, ProjectRegistration, SubmitTaskRequest, TaskMode, TaskPriority, TaskState
+from shared.protocol import ApprovalDecision, ExecutorRegistration, ProjectRegistration, SubmitTaskRequest, TaskMode, TaskPriority, TaskState
 
 
 class DummyWebSocket:
@@ -358,3 +358,35 @@ async def test_reconnect_orphan_finishes_gateway_task_without_second_execution(
     )
     assert repeated.sent[-1].payload["file_receipt"] == result["file_receipt"]
     assert not marker.exists()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_carries_only_persisted_sensitive_approval(factory) -> None:
+    hub = AgentHub(factory)
+    await hub.register("E1", DummyWebSocket())
+    async with factory() as session:
+        task = await store.create_task(
+            session,
+            SubmitTaskRequest(
+                executor_id="E1",
+                project_id="p1",
+                instruction="Analyze the repository; do not deploy.",
+                mode=TaskMode.ANALYZE,
+                timeout_seconds=60,
+                run_when_available=True,
+                expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            ),
+            executor_online=True,
+        )
+        assert task.state == TaskState.AWAITING_APPROVAL.value
+        assert task.policy_level == "sensitive"
+        task_id = task.id
+    # Awaiting approval must never be dispatched.
+    assert await hub.dispatch_next("E1") is None
+    async with factory() as session:
+        await store.decide_task_approval(session, task_id, ApprovalDecision.APPROVED)
+    payload = await hub.dispatch_next("E1")
+    assert payload is not None
+    assert payload["task_id"] == task_id
+    assert payload["policy_level"] == "sensitive"
+    assert payload["sensitive_approval_granted"] is True
