@@ -244,6 +244,15 @@ def apply(stage: Path) -> dict:
                     for e in entries if e.get("operation") == "create"
                 ):
                     raise RuntimeError("rollback_drift")
+                if any(
+                    (DEST / e["path"]).is_symlink() or
+                    not (DEST / e["path"]).is_file() or
+                    digest(DEST / e["path"]) not in (
+                        e["previous_sha256"], e["target_sha256"]
+                    )
+                    for e in entries if e.get("operation") != "create"
+                ):
+                    raise RuntimeError("rollback_drift")
                 for e in reversed(entries):
                     dest = DEST / e["path"]
                     if e.get("operation") == "create":
