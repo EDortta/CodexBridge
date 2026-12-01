@@ -3975,3 +3975,21 @@ tests/
 - `run`
 - `digest`
 - `main`
+
+### `tests/unit/test_gateway_new_file_release.py`
+
+> Regression tests for create-only Gateway module installation, exclusive file creation, rollback of newly-created modules, and drift protection.
+
+- `digest`
+- `entry`
+- `test_new_file_install_is_exclusive_and_preserves_owner_mode`
+- `test_rollback_only_deletes_new_file_when_hash_matches`
+- `test_new_file_creation_does_not_modify_existing_file`
+
+### `tests/unit/test_agent_pr160_release_profile.py`
+
+> Isolation tests for the PR145 and PR160 Agent release profiles, staged file boundaries, and rejection of mismatched manifests.
+
+- `test_agent_profiles_are_separate_and_bounded`
+- `test_agent_staging_uses_only_manifest_profile_files`
+- `test_worker_rejects_profile_path_mismatch_before_any_live_action`

@@ -32,8 +32,19 @@ PUBLISHER = Path.home() / ".local/state/development-evidences/repo/publisher.py"
 ACTIVE = Path("/home/esteban/Sync/Projects/AI/CodexBridge-agent")
 SERVICE = "codex-bridge-agent.service"
 BRANCH = "feature/file-instruction-ws-bridge"
-FILES = ("agent/codex_bridge_agent/file_executor.py",
-         "agent/codex_bridge_agent/file_ws_adapter.py")
+FILES_BY_PROFILE = {
+    "agent-pr145": ("agent/codex_bridge_agent/file_executor.py",
+                    "agent/codex_bridge_agent/file_ws_adapter.py"),
+    "agent-pr160": ("agent/codex_bridge_agent/service.py",
+                    "agent/codex_bridge_agent/runners/codex.py"),
+}
+
+# Legacy PR145 integrations retain the original constant.
+FILES = FILES_BY_PROFILE["agent-pr145"]
+EXPECTED_PR160_BASELINE = {
+    "agent/codex_bridge_agent/service.py": "9e514b57682f04adb0c5ac6f383294197124f432f232afc780fa90eda769e0e2",
+    "agent/codex_bridge_agent/runners/codex.py": "13b4d97633e506ac070010024472ed41878ef41405a4361febc46e89d65a07b6",
+}
 ID = re.compile(r"^ag-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$")
 
 
@@ -69,7 +80,10 @@ def source_bytes(commit: str, name: str) -> bytes:
     return r.stdout
 
 
-def preflight() -> dict:
+def preflight(profile: str = "agent-pr145") -> dict:
+    if profile not in FILES_BY_PROFILE:
+        raise RuntimeError("invalid_release_profile")
+    files = FILES_BY_PROFILE[profile]
     if service_property("ActiveState") != "active":
         raise RuntimeError("agent_inactive")
     pid = service_property("MainPID")
@@ -97,7 +111,7 @@ def preflight() -> dict:
         raise RuntimeError("source_dirty")
     expected = {}
     original = {}
-    for name in FILES:
+    for name in files:
         blob = source_bytes(source_commit, name)
         compile(blob, name, "exec")
         expected[name] = sha(blob)
@@ -108,7 +122,9 @@ def preflight() -> dict:
         if actual != source_bytes(git(cwd, "rev-parse", "HEAD"), name):
             raise RuntimeError("live_file_mismatch")
         original[name] = sha(actual)
-    if not any(expected[name] != original[name] for name in FILES):
+        if profile == "agent-pr160" and sha(actual) != EXPECTED_PR160_BASELINE[name]:
+            raise RuntimeError("pr160_baseline_mismatch")
+    if not any(expected[name] != original[name] for name in files):
         raise RuntimeError("no_agent_changes")
     return {
         "active_root": str(cwd), "active_branch": BRANCH,
@@ -116,7 +132,7 @@ def preflight() -> dict:
         "source_commit": source_commit,
         "baseline_sha256": original,
         "desired_sha256": expected,
-        "files": list(FILES),
+        "files": list(files), "profile": profile,
     }
 
 
@@ -145,9 +161,9 @@ def stage(job: dict, manifest: dict) -> Path:
     directory = STAGES / job["id"]
     directory.mkdir(parents=True, mode=0o700)
     (directory / "manifest.json").write_text(json.dumps({
-        "schema": 1, "profile": "agent-pr145", **manifest,
+        "schema": 1, **manifest,
     }, sort_keys=True))
-    for name in FILES:
+    for name in manifest["files"]:
         dest = directory / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         data = source_bytes(manifest["source_commit"], name)
@@ -264,6 +280,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--apply", action="store_true")
     group.add_argument("--status", metavar="DEPLOY_ID")
     group.add_argument("--resume", metavar="DEPLOY_ID")
+    parser.add_argument("--profile", choices=tuple(FILES_BY_PROFILE),
+                        default="agent-pr145")
     args = parser.parse_args(argv)
     try:
         if args.status or args.resume:
@@ -278,12 +296,16 @@ def main(argv: list[str] | None = None) -> int:
                 save(job)
                 return 0 if job["state"] == "success" and job["evidence"] == "published" else 1
             return reconcile(job)
-        manifest = preflight()
+        # Preserve the original no-argument preflight contract for PR145
+        # verification tooling; only the new profile supplies a selector.
+        manifest = preflight() if args.profile == "agent-pr145" else preflight(args.profile)
+        files = manifest.get("files", list(FILES_BY_PROFILE[args.profile]))
         if not args.apply:
             print("PREFLIGHT=OK")
             print("SOURCE_COMMIT=" + manifest["source_commit"])
             print("BASELINE_COMMIT=" + manifest["baseline_commit"])
-            print("FILES=" + str(len(FILES)))
+            print("PROFILE=" + args.profile)
+            print("FILES=" + str(len(files)))
             print("MODE=CHECK_ONLY")
             return 0
         job_id = "ag-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:8]
@@ -292,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
                "baseline_commit": manifest["baseline_commit"],
                "hashes": [
                    {"path": name, "before": manifest["baseline_sha256"][name],
-                    "after": manifest["desired_sha256"][name]} for name in FILES
+                    "after": manifest["desired_sha256"][name]} for name in files
                ]}
         save(job)
         print("DEPLOY_ID=" + job_id, flush=True)
