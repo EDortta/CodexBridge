@@ -103,9 +103,16 @@ def validate(stage: Path) -> tuple[list[dict], str]:
         raise ValueError("invalid_manifest")
     names = set()
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {
-            "path", "previous_sha256", "target_sha256"
-        }:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid_manifest")
+        operation = entry.get("operation", "replace")
+        if operation == "create":
+            if set(entry) != {"path", "operation", "previous_sha256", "target_sha256"} or entry["previous_sha256"] is not None:
+                raise ValueError("invalid_manifest")
+        elif operation == "replace":
+            if set(entry) != {"path", "previous_sha256", "target_sha256"}:
+                raise ValueError("invalid_manifest")
+        else:
             raise ValueError("invalid_manifest")
         name = entry["path"]
         if not isinstance(name, str) or not name.startswith("gateway/") or (
@@ -113,13 +120,21 @@ def validate(stage: Path) -> tuple[list[dict], str]:
         ):
             raise ValueError("invalid_manifest")
         names.add(name)
-        if not all(isinstance(entry[key], str) and HEX.fullmatch(entry[key])
-                   for key in ("previous_sha256", "target_sha256")):
+        if (not isinstance(entry["target_sha256"], str) or not HEX.fullmatch(entry["target_sha256"])
+                or (operation == "replace" and (
+                    not isinstance(entry["previous_sha256"], str) or
+                    not HEX.fullmatch(entry["previous_sha256"])))):
             raise ValueError("invalid_manifest")
         source = stage / name
         destination = DEST / name
+        parent = destination.parent
         if (source.is_symlink() or not source.is_file() or
-                destination.is_symlink() or not destination.is_file()):
+                parent.is_symlink() or not parent.is_dir() or destination.is_symlink()):
+            raise ValueError("invalid_target")
+        if operation == "create":
+            if destination.exists() or destination.is_symlink():
+                raise ValueError("invalid_target")
+        elif not destination.is_file():
             raise ValueError("invalid_target")
         if digest(source) != entry["target_sha256"]:
             raise ValueError("source_mismatch")
@@ -127,8 +142,10 @@ def validate(stage: Path) -> tuple[list[dict], str]:
     return entries, manifest.get("commit", "")
 
 
-def install(source: Path, destination: Path, marker: str) -> None:
-    previous = destination.stat()
+def install(source: Path, destination: Path, marker: str, *, create: bool = False) -> None:
+    previous = None if create else destination.stat()
+    if create and (destination.exists() or destination.is_symlink()):
+        raise RuntimeError("new_target_exists")
     temp = destination.with_name("." + destination.name + "." + marker + ".tmp")
     if temp.exists():
         raise RuntimeError("stale_temporary_file")
@@ -136,9 +153,19 @@ def install(source: Path, destination: Path, marker: str) -> None:
         handle.write(source.read_bytes())
         handle.flush()
         os.fsync(handle.fileno())
-    os.chmod(temp, stat.S_IMODE(previous.st_mode))
-    os.chown(temp, previous.st_uid, previous.st_gid)
-    os.replace(temp, destination)
+    if create:
+        owner = destination.parent.stat()
+        os.chmod(temp, 0o644)
+        os.chown(temp, owner.st_uid, owner.st_gid)
+        # link is exclusive: it cannot overwrite a concurrent create.
+        try:
+            os.link(temp, destination, follow_symlinks=False)
+        finally:
+            temp.unlink()
+    else:
+        os.chmod(temp, stat.S_IMODE(previous.st_mode))
+        os.chown(temp, previous.st_uid, previous.st_gid)
+        os.replace(temp, destination)
 
 
 def apply(stage: Path) -> dict:
@@ -152,10 +179,14 @@ def apply(stage: Path) -> dict:
     except (OSError, ValueError, json.JSONDecodeError, SyntaxError):
         receipt["reason"] = "invalid_manifest"
         return receipt
-    current = [digest(DEST / e["path"]) for e in entries]
+    current = [None if e.get("operation") == "create" else digest(DEST / e["path"]) for e in entries]
     previous = [e["previous_sha256"] for e in entries]
     target = [e["target_sha256"] for e in entries]
-    if current == target:
+    if all(
+        (DEST / e["path"]).is_file() and not (DEST / e["path"]).is_symlink()
+        and digest(DEST / e["path"]) == e["target_sha256"]
+        for e in entries
+    ):
         receipt.update(status="already_current", reason="none", healthy=health())
         if not receipt["healthy"]:
             receipt.update(status="failed", reason="preflight_unhealthy")
@@ -176,11 +207,13 @@ def apply(stage: Path) -> dict:
         source = DEST / e["path"]
         target_backup = backup / e["path"]
         target_backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        shutil.copy2(source, target_backup)
+        if e.get("operation") != "create":
+            shutil.copy2(source, target_backup)
     changed = False
     try:
         for e in entries:
-            install(stage / e["path"], DEST / e["path"], ident)
+            install(stage / e["path"], DEST / e["path"], ident,
+                    create=e.get("operation") == "create")
             changed = True
         if not restart():
             raise RuntimeError("restart_failed")
@@ -198,9 +231,24 @@ def apply(stage: Path) -> dict:
         if changed:
             journal_local(backup)
             try:
-                for e in entries:
-                    install(backup / e["path"], DEST / e["path"], ident + "-rollback")
-                restored = [digest(DEST / e["path"]) for e in entries] == previous
+                # Never delete a new file if it drifted after installation.
+                if any(
+                    (DEST / e["path"]).is_symlink() or
+                    not (DEST / e["path"]).is_file() or
+                    digest(DEST / e["path"]) != e["target_sha256"]
+                    for e in entries if e.get("operation") == "create"
+                ):
+                    raise RuntimeError("rollback_drift")
+                for e in reversed(entries):
+                    dest = DEST / e["path"]
+                    if e.get("operation") == "create":
+                        dest.unlink()
+                    else:
+                        install(backup / e["path"], dest, ident + "-rollback")
+                restored = [
+                    None if e.get("operation") == "create" and not (DEST / e["path"]).exists()
+                    else digest(DEST / e["path"]) for e in entries
+                ] == previous
                 if restored and restart() and ready():
                     receipt.update(rollback="success", healthy=True)
                 else:
