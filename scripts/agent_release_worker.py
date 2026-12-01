@@ -23,8 +23,12 @@ STATE = Path.home() / ".local/state/codexbridge/agent-deploy"
 UNIT = "codex-bridge-agent.service"
 ACTIVE_ROOT = Path("/home/esteban/Sync/Projects/AI/CodexBridge-agent")
 OPERATOR_CONFIG = Path("/home/esteban/.config/codexbridge/file-executor.json")
-FILES = ("agent/codex_bridge_agent/file_executor.py",
-         "agent/codex_bridge_agent/file_ws_adapter.py")
+FILES_BY_PROFILE = {
+    "agent-pr145": ("agent/codex_bridge_agent/file_executor.py",
+                    "agent/codex_bridge_agent/file_ws_adapter.py"),
+    "agent-pr160": ("agent/codex_bridge_agent/service.py",
+                    "agent/codex_bridge_agent/runners/codex.py"),
+}
 
 
 def cmd(*args: str, cwd: Path | None = None, timeout: int = 35) -> str:
@@ -92,10 +96,12 @@ def apply(stage: Path) -> dict:
               "rollback": "not_needed", "service_active": False,
               "ws_verified": False}
     manifest = json.loads((stage / "manifest.json").read_text())
-    if (manifest.get("schema") != 1 or manifest.get("profile") != "agent-pr145"
-            or list(manifest.get("files", [])) != list(FILES)):
+    profile = manifest.get("profile")
+    if (manifest.get("schema") != 1 or profile not in FILES_BY_PROFILE or
+            list(manifest.get("files", [])) != list(FILES_BY_PROFILE[profile])):
         result["reason"] = "manifest_invalid"
         return result
+    files = FILES_BY_PROFILE[profile]
     root = Path(manifest["active_root"]).resolve(strict=True)
     # Only deploy to the exact originally authorized worktree, never symlinks.
     if root != ACTIVE_ROOT.resolve(strict=True):
@@ -128,7 +134,7 @@ def apply(stage: Path) -> dict:
         result["reason"] = "config_mismatch"
         return result
     # Bytes come from staged, pinned commit, not from a moving checkout.
-    for name in FILES:
+    for name in files:
         source = stage / name
         dest = root / name
         if source.is_symlink() or dest.is_symlink() or not source.is_file():
@@ -143,7 +149,7 @@ def apply(stage: Path) -> dict:
         compile(source.read_bytes(), name, "exec")
     backup = stage / "backup"
     backup.mkdir(mode=0o700)
-    for name in FILES:
+    for name in files:
         path = backup / name
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / name, path)
@@ -151,7 +157,7 @@ def apply(stage: Path) -> dict:
     committed = False
     release_head = None
     try:
-        for name in FILES:
+        for name in files:
             dest = root / name
             tmp = dest.with_name("." + dest.name + ".agent-release.tmp")
             if tmp.exists():
@@ -159,15 +165,15 @@ def apply(stage: Path) -> dict:
             shutil.copy2(stage / name, tmp)
             os.replace(tmp, dest)
             modified = True
-        git(root, "add", "--", *FILES)
-        git(root, "commit", "-m", "release(agent): apply PR145 reconciliation modules")
+        git(root, "add", "--", *files)
+        git(root, "commit", "-m", "release(agent): apply " + profile + " modules")
         committed = True
         release_head = git(root, "rev-parse", "HEAD")
         if git(root, "status", "--porcelain"):
             raise RuntimeError("post_commit_dirty")
         if not restart() or not ready(old_pid):
             raise RuntimeError("restart_or_readiness_failed")
-        if any(digest(root / name) != manifest["desired_sha256"][name] for name in FILES):
+        if any(digest(root / name) != manifest["desired_sha256"][name] for name in files):
             raise RuntimeError("post_apply_hash_mismatch")
         result.update(status="deployed", reason="none",
                       service_active=True, release_commit=git(root, "rev-parse", "HEAD"))
@@ -181,11 +187,11 @@ def apply(stage: Path) -> dict:
                         raise RuntimeError("drift_during_rollback")
                     git(root, "revert", "--no-edit", "HEAD")
                 else:
-                    for name in FILES:
+                    for name in files:
                         shutil.copy2(backup / name, root / name)
-                    git(root, "reset", "--", *FILES)
+                    git(root, "reset", "--", *files)
                 restored = all(digest(root / name) == manifest["baseline_sha256"][name]
-                               for name in FILES)
+                               for name in files)
                 if not restored:
                     raise RuntimeError("rollback_hash_mismatch")
                 restore_pid = service_pid()
