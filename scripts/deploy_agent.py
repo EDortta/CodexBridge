@@ -38,6 +38,9 @@ FILES_BY_PROFILE = {
     "agent-pr160": ("agent/codex_bridge_agent/service.py",
                     "agent/codex_bridge_agent/runners/codex.py"),
 }
+
+# Legacy PR145 integrations retain the original constant.
+FILES = FILES_BY_PROFILE["agent-pr145"]
 EXPECTED_PR160_BASELINE = {
     "agent/codex_bridge_agent/service.py": "9e514b57682f04adb0c5ac6f383294197124f432f232afc780fa90eda769e0e2",
     "agent/codex_bridge_agent/runners/codex.py": "13b4d97633e506ac070010024472ed41878ef41405a4361febc46e89d65a07b6",
