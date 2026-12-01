@@ -13,6 +13,7 @@ from gateway.app.api.errors import ApiError
 from gateway.app.core.config import settings
 from gateway.app.models.entities import ExecutorModel, IssueModel
 from gateway.app.services import store
+from gateway.app.services.task_error_codes import task_failure_code
 from gateway.app.services.agent_hub import AgentHub, hub_envelope
 from gateway.app.services.audit import record_event
 from gateway.app.services.issue_render import render_epic_markdown, epic_directory_slug
@@ -561,6 +562,10 @@ async def handle_mcp_call(
         except (TypeError, json.JSONDecodeError):
             stored_result = {}
         payload = _safe_task_result_projection(stored_result)
+        # A stable category is safe to expose; arbitrary Agent error strings
+        # are not. Legacy result envelopes receive the same safe fallback.
+        if task.state == TaskState.FAILED.value:
+            payload["error_code"] = task_failure_code(stored_result.get("error"))
         payload["task_id"] = task.id
         payload["state"] = task.state
         result = _text_result(f"Loaded result for task {task.id}.", payload)

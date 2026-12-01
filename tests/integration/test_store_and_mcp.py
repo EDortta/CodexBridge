@@ -1025,3 +1025,52 @@ async def test_mcp_continue_codex_session_at_capacity_does_not_dispatch(mcp_hub_
     assert structured["state"] == TaskState.QUEUED.value, "the fix must not bypass the concurrency gate"
     assert hub.connections["T610"].websocket.sent == []
     assert hub.connections["T610"].websocket.sent == []
+
+
+@pytest.mark.asyncio
+async def test_failed_pre_runner_denial_is_visible_as_safe_code(db_session: AsyncSession):
+    task = await store.create_task(
+        db_session, _submit(run_when_available=True), executor_online=True,
+    )
+    await store.store_result(
+        db_session, task.id,
+        {"task_id": task.id, "final_state": "failed", "error": "sensitive_policy_blocked"},
+        TaskState.FAILED,
+    )
+    status = await _read_task_surface(db_session, DummyHub(), "get_task_status", task.id)
+    result = await _read_task_surface(db_session, DummyHub(), "get_task_result", task.id)
+    assert status["state"] == "failed"
+    assert status["last_error"] == "sensitive_policy_blocked"
+    assert result["error_code"] == "sensitive_policy_blocked"
+    assert "error" not in result
+
+
+@pytest.mark.asyncio
+async def test_failed_runner_exception_never_exposes_error_text(db_session: AsyncSession):
+    task = await store.create_task(
+        db_session, _submit(run_when_available=True), executor_online=True,
+    )
+    raw = "subprocess failed at /home/operator/private; token=supersecret123"
+    await store.store_result(
+        db_session, task.id,
+        {"task_id": task.id, "final_state": "failed", "error": raw, "return_code": -1},
+        TaskState.FAILED,
+    )
+    status = await _read_task_surface(db_session, DummyHub(), "get_task_status", task.id)
+    result = await _read_task_surface(db_session, DummyHub(), "get_task_result", task.id)
+    assert status["last_error"] == "executor_error"
+    assert result["error_code"] == "executor_error"
+    assert result["return_code"] == -1
+    assert raw not in json.dumps({"status": status, "result": result})
+
+
+@pytest.mark.asyncio
+async def test_failed_legacy_result_without_error_has_safe_fallback(db_session: AsyncSession):
+    task = await store.create_task(
+        db_session, _submit(run_when_available=True), executor_online=True,
+    )
+    await store.store_result(
+        db_session, task.id, {"final_state": "failed"}, TaskState.FAILED,
+    )
+    result = await _read_task_surface(db_session, DummyHub(), "get_task_result", task.id)
+    assert result["error_code"] == "execution_failed"
