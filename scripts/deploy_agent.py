@@ -296,8 +296,10 @@ def main(argv: list[str] | None = None) -> int:
                 save(job)
                 return 0 if job["state"] == "success" and job["evidence"] == "published" else 1
             return reconcile(job)
-        manifest = preflight(args.profile)
-        files = manifest["files"]
+        # Preserve the original no-argument preflight contract for PR145
+        # verification tooling; only the new profile supplies a selector.
+        manifest = preflight() if args.profile == "agent-pr145" else preflight(args.profile)
+        files = manifest.get("files", list(FILES_BY_PROFILE[args.profile]))
         if not args.apply:
             print("PREFLIGHT=OK")
             print("SOURCE_COMMIT=" + manifest["source_commit"])
