@@ -3975,3 +3975,13 @@ tests/
 - `run`
 - `digest`
 - `main`
+
+### `tests/unit/test_gateway_new_file_release.py`
+
+> Regression tests for create-only Gateway module installation, exclusive file creation, rollback of newly-created modules, and drift protection.
+
+- `digest`
+- `entry`
+- `test_new_file_install_is_exclusive_and_preserves_owner_mode`
+- `test_rollback_only_deletes_new_file_when_hash_matches`
+- `test_new_file_creation_does_not_modify_existing_file`
