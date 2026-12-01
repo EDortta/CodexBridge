@@ -3967,3 +3967,11 @@ tests/
 > Issue #154: fail-closed, bounded allowlist of safe task failure categories emitted to MCP. Raw Agent exception text never crosses this boundary.
 
 - `task_failure_code(raw_error)`
+
+### `scripts/check_pr160_release_baseline.py`
+
+> Read-only PR #160 deployment preflight: verifies the installed Gateway and Agent file hashes, active services and clean Agent worktree before release staging.
+
+- `run`
+- `digest`
+- `main`
