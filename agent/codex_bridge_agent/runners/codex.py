@@ -250,19 +250,48 @@ class CodexRunner:
             nonlocal offset, item
             if stream is None or item is None:
                 return
-            while True:
-                line = await stream.readline()
-                if not line:
-                    break
-                raw_text = line.decode("utf-8", errors="replace").rstrip()
+
+            # One Codex --json event can embed all stdout of a tool command,
+            # exceeding asyncio.StreamReader.readline()'s default 64 KiB
+            # limit. A single oversized event must not fail the whole task.
+            # Read fixed-size chunks and discard ONLY the offending line,
+            # preserving later events even when they share the same chunk.
+            max_line_bytes = 256 * 1024
+            pending = bytearray()
+            dropping = False
+
+            async def emit(raw: bytes) -> None:
+                nonlocal offset
+                raw_text = raw.decode("utf-8", errors="replace").rstrip()
                 if name == "stdout":
                     try:
                         item.raw_events.append(json.loads(raw_text))
                     except json.JSONDecodeError:
                         pass
-                text = sanitize_log_line(raw_text)
-                await send_log(name, text)
+                await send_log(name, sanitize_log_line(raw_text))
                 offset += 1
+
+            while True:
+                chunk = await stream.read(8192)
+                if not chunk:
+                    break
+                pieces = chunk.split(b"\n")
+                for index, part in enumerate(pieces):
+                    if not dropping:
+                        if len(pending) + len(part) > max_line_bytes:
+                            pending.clear()
+                            dropping = True
+                            await send_log(name, "[oversized event omitted]")
+                            offset += 1
+                        else:
+                            pending.extend(part)
+                    if index < len(pieces) - 1:
+                        if not dropping:
+                            await emit(bytes(pending))
+                        pending.clear()
+                        dropping = False
+            if pending and not dropping:
+                await emit(bytes(pending))
 
         try:
             while True:
