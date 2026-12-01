@@ -30,6 +30,9 @@ FILES_BY_PROFILE = {
                     "agent/codex_bridge_agent/runners/codex.py"),
 }
 
+# Legacy PR145 integrations retain the original constant.
+FILES = FILES_BY_PROFILE["agent-pr145"]
+
 
 def cmd(*args: str, cwd: Path | None = None, timeout: int = 35) -> str:
     done = subprocess.run(args, cwd=cwd, text=True, capture_output=True,
