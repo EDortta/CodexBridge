@@ -22,9 +22,9 @@ AGENT_BASELINE = {
     "agent/codex_bridge_agent/runners/codex.py": "13b4d97633e506ac070010024472ed41878ef41405a4361febc46e89d65a07b6",
 }
 
-def run(*args: str, cwd: Path | None = None, timeout: int = 30) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          check=False, timeout=timeout)
+def run(*args: str, cwd: Path | None = None, timeout: int = 30, input_bytes: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(args, cwd=cwd, input=input_bytes, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, check=False, timeout=timeout)
 
 def digest(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
@@ -55,9 +55,11 @@ s = subprocess.run(["systemctl", "is-active", "codex-bridge-gateway"], capture_o
 print(json.dumps({"status": s.stdout.strip(), "files": out}, sort_keys=True))
 """ % list(GATEWAY_BASELINE)
     connection = run("ssh", "-p", "2200", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-                     "esteban@frida.inovacaosistemas.com.br", "python3", "-c", remote_code, timeout=25)
+                     "esteban@frida.inovacaosistemas.com.br", "python3 -", timeout=25,
+                     input_bytes=remote_code.encode("utf-8"))
     if connection.returncode:
         errors.append("frida_ssh_or_read_failed")
+        print("REMOTE_DIAGNOSTIC=ssh_exit_" + str(connection.returncode))
         remote = {}
     else:
         try:
