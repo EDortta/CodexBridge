@@ -72,7 +72,16 @@ def read_manifest() -> dict:
         raise ValueError("invalid_release_files")
     paths = set()
     for entry in entries:
-        if set(entry) != {"path", "previous_sha256", "target_sha256"}:
+        operation = entry.get("operation", "replace")
+        if operation == "create":
+            if (set(entry) != {"path", "operation", "previous_sha256", "target_sha256"}
+                    or entry["previous_sha256"] is not None
+                    or entry.get("path") != "gateway/app/services/task_error_codes.py"):
+                raise ValueError("invalid_manifest_entry")
+        elif operation == "replace":
+            if set(entry) != {"path", "previous_sha256", "target_sha256"}:
+                raise ValueError("invalid_manifest_entry")
+        else:
             raise ValueError("invalid_manifest_entry")
         name = entry["path"]
         if (not isinstance(name, str) or
@@ -80,7 +89,10 @@ def read_manifest() -> dict:
                 name.startswith("gateway/../") or
                 ".." in Path(name).parts or
                 name in paths or
-                not SHA_RE.fullmatch(entry["previous_sha256"]) or
+                (operation == "replace" and (
+                    not isinstance(entry["previous_sha256"], str) or
+                    not SHA_RE.fullmatch(entry["previous_sha256"]))) or
+                not isinstance(entry["target_sha256"], str) or
                 not SHA_RE.fullmatch(entry["target_sha256"])):
             raise ValueError("invalid_release_path_or_sha")
         paths.add(name)
