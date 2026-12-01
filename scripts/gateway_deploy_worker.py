@@ -129,9 +129,12 @@ def validate(stage: Path) -> tuple[list[dict], str]:
         destination = DEST / name
         parent = destination.parent
         if (source.is_symlink() or not source.is_file() or
-                parent.is_symlink() or not parent.is_dir() or destination.is_symlink()):
+                parent.is_symlink() or not parent.is_dir() or
+                parent.resolve(strict=True) != parent or destination.is_symlink()):
             raise ValueError("invalid_target")
         if operation == "create":
+            if name != "gateway/app/services/task_error_codes.py":
+                raise ValueError("invalid_target")
             if destination.exists() or destination.is_symlink():
                 raise ValueError("invalid_target")
         elif not destination.is_file():
@@ -206,8 +209,8 @@ def apply(stage: Path) -> dict:
     for e in entries:
         source = DEST / e["path"]
         target_backup = backup / e["path"]
-        target_backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if e.get("operation") != "create":
+            target_backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             shutil.copy2(source, target_backup)
     changed = False
     try:
@@ -233,16 +236,19 @@ def apply(stage: Path) -> dict:
             try:
                 # Never delete a new file if it drifted after installation.
                 if any(
-                    (DEST / e["path"]).is_symlink() or
-                    not (DEST / e["path"]).is_file() or
-                    digest(DEST / e["path"]) != e["target_sha256"]
+                    (DEST / e["path"]).exists() and (
+                        (DEST / e["path"]).is_symlink() or
+                        not (DEST / e["path"]).is_file() or
+                        digest(DEST / e["path"]) != e["target_sha256"]
+                    )
                     for e in entries if e.get("operation") == "create"
                 ):
                     raise RuntimeError("rollback_drift")
                 for e in reversed(entries):
                     dest = DEST / e["path"]
                     if e.get("operation") == "create":
-                        dest.unlink()
+                        if dest.exists():
+                            dest.unlink()
                     else:
                         install(backup / e["path"], dest, ident + "-rollback")
                 restored = [
