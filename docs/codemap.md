@@ -3961,3 +3961,9 @@ tests/
 ### `tests/unit/test_agent_detach_probe.py`
 
 > No-systemd safety tests for probe receipt, duplicate receipt refusal, stage path confinement and failed detached start.
+
+### `gateway/app/services/task_error_codes.py`
+
+> Issue #154: fail-closed, bounded allowlist of safe task failure categories emitted to MCP. Raw Agent exception text never crosses this boundary.
+
+- `task_failure_code(raw_error)`

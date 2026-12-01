@@ -628,7 +628,16 @@ class AgentService:
                 )
                 return
             decision = evaluate_task_policy(request)
-            if not decision.approved and decision.level.value == "sensitive":
+            # The Gateway is authoritative for a human approval: it persists
+            # the sensitive policy level and explicit approval decision before
+            # dispatch. Without both exact fields, a locally sensitive task
+            # still fails closed. The Agent continues to enforce its own
+            # configured capabilities, local project allowlist and sandbox.
+            approved_sensitive = (
+                envelope.payload.get("policy_level") == "sensitive"
+                and envelope.payload.get("sensitive_approval_granted") is True
+            )
+            if not decision.approved and decision.level.value == "sensitive" and not approved_sensitive:
                 await websocket.send(
                     self._envelope(
                         AgentMessageType.TASK_RESULT,

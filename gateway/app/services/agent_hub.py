@@ -248,6 +248,15 @@ class AgentHub:
                 # being absent together.
                 "engine": task.engine,
                 "issue_ref": task.issue_ref,
+                # Issue #154: this is a Gateway-issued fact read from the
+                # durable, auditable approval record, not an operator-provided
+                # instruction field. The Agent still independently checks
+                # project, mode, sandbox and its local policy classification.
+                "policy_level": task.policy_level,
+                "sensitive_approval_granted": (
+                    task.policy_level == "sensitive"
+                    and task.approval_state == "approved"
+                ),
             }
             if task.delivery_json:
                 payload["delivery"] = json.loads(task.delivery_json)
