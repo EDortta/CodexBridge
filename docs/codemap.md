@@ -3530,6 +3530,10 @@ tests/
 
 > Verifies the SQLite UTC lease round-trip, eight-hour expiry, timezone-aware clock and Worker identity binding.
 
+### `gateway/app/services/worker_source_verification.py`
+
+> Checks that the requested SHA matches the branch tip in an operator-approved public GitHub repository.
+
 ### `gateway/app/services/worker_dispatch_candidate.py`
 
 > Fail-closed, non-authorizing conversion of immutable Worker intake envelopes to single-Node analyze/test candidates. No dispatch.
