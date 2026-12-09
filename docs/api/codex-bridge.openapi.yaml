@@ -4054,7 +4054,8 @@ x-contract-excluded-paths:
     reason: >-
       Machine-to-Gateway control transport, not the mobile HTTP API.
       Accepts only authenticated Worker metadata under an active
-      operator-issued Gateway lease and never dispatches an Executor.
+      operator-issued Gateway lease. Eligible analyze requests can create a
+      correlated task only with separate execution authorization.
 
   - path: /control/workers/{worker_id}/activate
     methods: [POST]

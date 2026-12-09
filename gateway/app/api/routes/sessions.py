@@ -437,6 +437,9 @@ async def _control_session(
     if task is None:
         raise _not_found()
 
+    if control_name == "restart" and await store.worker_correlation_for_task(session, task.id) is not None:
+        raise ApiError(status_code=409, code=CONFLICT, message="Worker task requires a new versioned request.")
+
     fingerprint = idempotency.fingerprint(f"{control_name}:{session_id}".encode())
     claim = None
     endpoint = f"{SESSIONS_ENDPOINT}/{control_name}"

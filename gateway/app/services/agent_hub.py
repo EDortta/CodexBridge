@@ -10,7 +10,8 @@ from uuid import uuid4
 from fastapi import WebSocket
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from gateway.app.models.entities import ExecutorModel
+from sqlalchemy import select
+from gateway.app.models.entities import ExecutorModel, WorkerMissionCorrelationModel
 from gateway.app.services import store
 from gateway.app.services.forge_routing import project_forge_binding
 from shared.protocol import (
@@ -37,6 +38,7 @@ class AgentConnection:
     executor_id: str
     websocket: WebSocket
     connected_at: datetime
+    worker_source_pin: bool = False
 
 
 class AgentHub:
@@ -52,10 +54,20 @@ class AgentHub:
         self.connections: dict[str, AgentConnection] = {}
         self.running_tasks: dict[str, set[str]] = {}
         self._lock = asyncio.Lock()
+        self._dispatch_lock = asyncio.Lock()
         self._evidence_waiters: dict[str, tuple[str, asyncio.Future]] = {}
 
     def is_connected(self, executor_id: str) -> bool:
         return executor_id in self.connections
+
+    def supports_worker_pin(self, executor_id: str) -> bool:
+        connection = self.connections.get(executor_id)
+        return connection is not None and connection.worker_source_pin
+
+    def record_worker_pin(self, executor_id: str, websocket, supported: bool) -> None:
+        connection = self.connections.get(executor_id)
+        if connection is not None and connection.websocket is websocket:
+            connection.worker_source_pin = supported
 
     async def register(self, executor_id: str, websocket: WebSocket) -> None:
         async with self._lock:
@@ -175,6 +187,8 @@ class AgentHub:
 
     async def send(self, executor_id: str, envelope: AgentEnvelope) -> None:
         connection = self.connections[executor_id]
+        if envelope.payload.get("worker_source") and not connection.worker_source_pin:
+            raise RuntimeError("connected agent does not support Worker source pinning")
         await connection.websocket.send_json(envelope.model_dump(mode="json"))
 
     async def query_evidence(self, executor_id: str, project_id: str,
@@ -217,6 +231,10 @@ class AgentHub:
         return True
 
     async def dispatch_next(self, executor_id: str) -> dict[str, Any] | None:
+        async with self._dispatch_lock:
+            return await self._dispatch_next(executor_id)
+
+    async def _dispatch_next(self, executor_id: str) -> dict[str, Any] | None:
         if executor_id not in self.connections:
             return None
         async with self.session_factory() as session:
@@ -229,6 +247,31 @@ class AgentHub:
             task = await store.next_dispatchable_task(session, executor_id)
             if task is None:
                 return None
+            correlation = (await session.execute(select(WorkerMissionCorrelationModel).where(
+                WorkerMissionCorrelationModel.task_id == task.id
+            ))).scalar_one_or_none()
+            pin = None
+            if correlation is not None:
+                # An older Agent must never silently ignore a pinned revision.
+                if not self.supports_worker_pin(executor_id):
+                    return None
+                from gateway.app.services.worker_dispatch import serialize, pinned_payload
+                task_id = task.id
+                # Acquire the same write guard before reading authorizations,
+                # avoiding a SQLite read-to-write upgrade on a stale snapshot.
+                await session.rollback()
+                await serialize(session)
+                task = await store.get_task(session, task_id)
+                if task is None or task.state not in ("queued", "waiting_executor") or store._as_utc(task.expires_at) <= datetime.now(timezone.utc):
+                    return None
+                correlation = (await session.execute(select(WorkerMissionCorrelationModel).where(
+                    WorkerMissionCorrelationModel.task_id == task_id
+                ))).scalar_one()
+                try:
+                    pin = await pinned_payload(session, task, correlation, self)
+                except (ValueError, KeyError):
+                    await store.update_task_state(session, task.id, TaskState.FAILED, error="worker_dispatch_authorization_denied")
+                    return None
             await store.update_task_state(session, task.id, TaskState.RUNNING)
             self.running_tasks.setdefault(executor_id, set()).add(task.id)
             payload: dict[str, Any] = {
@@ -258,6 +301,8 @@ class AgentHub:
                     and task.approval_state == "approved"
                 ),
             }
+            if pin is not None:
+                payload["worker_source"] = pin
             if task.delivery_json:
                 payload["delivery"] = json.loads(task.delivery_json)
             # WK-20260902-forge-binding, issue #79/#80 (PR B4). `gh:N` was

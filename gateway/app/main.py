@@ -1373,6 +1373,9 @@ async def agent_ws(
                         hello_executor = await session.get(store.ExecutorModel, executor_id)
                         if hello_executor is not None:
                             await store.record_node_announcement(session, hello_executor, announcement)
+                            hub.record_worker_pin(executor_id, websocket, announcement.worker_source_pin)
+                            if announcement.worker_source_pin:
+                                await hub.dispatch_available(executor_id)
                 elif envelope.type == AgentMessageType.DISCOVERY_REPORT:
                     # Issue #73 Stage 3. This branch calls exactly ONE store
                     # function, and that function writes to exactly ONE
@@ -1419,6 +1422,9 @@ async def agent_ws(
                     # its outstanding correlation; unsolicited results ignored.
                     hub.accept_evidence_result(executor_id, envelope.payload)
                 elif envelope.type == AgentMessageType.TASK_RESULT:
+                    result_task = await store.get_task(session, envelope.payload["task_id"])
+                    if result_task is None or result_task.executor_id != executor_id:
+                        continue
                     final_state = TaskState(envelope.payload["final_state"])
                     task = await store.store_result(session, envelope.payload["task_id"], envelope.payload, final_state)
                     # `mark_task_finished` dispatches the next queued task

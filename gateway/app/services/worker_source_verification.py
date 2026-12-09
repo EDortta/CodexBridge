@@ -33,6 +33,7 @@ async def require_github_source_tip(
         process = await asyncio.create_subprocess_exec(
             "git", "-c", "credential.helper=", "-c", "http.followRedirects=false",
             "ls-remote", "--exit-code", "--refs", "--", remote, ref,
+            cwd="/",
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,

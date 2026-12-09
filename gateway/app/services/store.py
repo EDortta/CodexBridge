@@ -39,6 +39,7 @@ from gateway.app.models.entities import (
     TaskLogModel,
     TaskModel,
     WorkspaceBindingModel,
+    WorkerMissionCorrelationModel,
 )
 from gateway.app.services.artifact_storage import validate_storage_path
 from gateway.app.services.artifact_types import (
@@ -946,6 +947,8 @@ async def retry_mission(
     mission = await session.get(MissionModel, mission_id)
     if mission is None:
         raise ValueError("unknown_mission")
+    if await worker_correlation_for_task(session, mission.active_task_id or mission.id) is not None:
+        raise ValueError("worker_mission_retry_not_supported")
     if mission.selected_executor_id is None:
         raise ValueError("mission_has_no_executor")
     expires_at = mission.expires_at
@@ -2563,10 +2566,23 @@ async def get_logs(session: AsyncSession, task_id: str, offset: int = 0, limit: 
     return list(result.scalars())
 
 
+async def worker_correlation_for_task(session: AsyncSession, task_id: str):
+    return (await session.execute(select(WorkerMissionCorrelationModel).where(
+        WorkerMissionCorrelationModel.task_id == task_id
+    ))).scalar_one_or_none()
+
+
 async def store_result(session: AsyncSession, task_id: str, result: dict, final_state: TaskState) -> TaskModel:
     task = await session.get(TaskModel, task_id)
     if task is None:
         raise ValueError("unknown_task")
+    correlation = await worker_correlation_for_task(session, task_id)
+    if correlation is not None:
+        expected = {"request_id": correlation.request_id, "commit": correlation.source_commit,
+                    "repository": correlation.repository}
+        if final_state == TaskState.COMPLETED and result.get("worker_source") != expected:
+            final_state = TaskState.FAILED
+            result = {"final_state": "failed", "error": "worker_source_verification_failed"}
     task.result_json = json.dumps(result, ensure_ascii=True)
     # Preserve a categorical reason even for pre-runner refusals that emitted
     # neither subprocess logs nor a return_code. Never persist raw error text
@@ -2643,6 +2659,8 @@ async def restart_finished_task(
     executor_online: bool,
 ) -> TaskModel:
     task = await session.get(TaskModel, task_id)
+    if await worker_correlation_for_task(session, task_id) is not None:
+        raise ValueError("worker_task_restart_not_supported")
     if task is None:
         raise ValueError("unknown_task")
     if task.state not in {

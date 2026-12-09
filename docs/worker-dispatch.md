@@ -1,6 +1,6 @@
 # Worker admission → Gateway dispatch: eligibility contract
 
-**Status:** first implementation slice, candidate normalization only. The
+**Historical status (first slice):** candidate normalization only. The
 Git-SSH → Worker → Gateway admission path was verified live on 2026-11-06
 (with three PASS evidence manifests in `development-evidences`); the
 smoke request was removed from `codexbridge-control`. No new request is
@@ -89,10 +89,60 @@ Exact replays return the existing reservation even after grant expiry; a
 replay never renews permission. Changed scope is a conflict. A reserved row
 contains no Mission or Task and causes **no execution**.
 
-**Still blocked:** independent forge/branch-to-commit verification, active
+**Previously blocked:** independent forge/branch-to-commit verification, active
 intake lease at execution time, Node/Executor/WorkspaceBinding/ProjectAuthorization
 revalidation, atomic Mission/Task creation and correlation finalization,
 recovery of abandoned reservations, and Executor-side pinned-commit checks.
 Do not expose this reservation as a dispatch endpoint or interpret the
 `reserved` state as execution approval. Apply migration 0024 only with
 the normal Gateway deployment process, after 0023.
+
+
+## PR 167: enabled analyze dispatch
+
+Only `codexbridge-control`, `analyze`, one explicitly selected Node and empty
+parameters can start a task. Other valid transport requests remain admission-only.
+The existing 202 intake response retains `state=admitted` and `created`
+(admission creation); `dispatchState=created` with `taskId` means a durable
+Mission/Task exists, not that the Agent has finished. `not_authorized` means
+no task was created. The Worker records only this sanitized receipt.
+
+The Gateway serializes admission and task creation with the lease guard,
+checks the original ledger identity/digest, project binding, active lease,
+enabled Node and uniquely enabled connected Executor, active WorkspaceBinding,
+read permission, execution grant and exact approved public GitHub branch tip.
+It flushes Mission, Task and correlation in the same transaction, commits, then
+nudges AgentHub. An exact replay returns the original task ID, including after
+lease/grant revocation, without nudging the queue. Worker credential revocation
+still blocks authentication. The selected Node/lease/grant are checked again
+when the queued task is claimed. A revoked queued task is failed, not started.
+
+The Agent must advertise `worker_source_pin` on its current authenticated
+connection. An old Agent is not eligible. It checks its own project registry,
+mode and read capability, confirms the configured origin is the approved GitHub
+repository, fetches only the approved object (depth one) from its local authorized
+repository into a temporary isolated checkout, verifies HEAD and clean status before
+starting Codex in read-only sandbox. Missing local SHA fails closed: fetch the
+approved source into the authorized repository first. The operator's current
+branch and dirty files are not changed. No delivery or continuation is allowed.
+The result carries a verified pin; MCP `get_task_result` returns
+`worker_source={request_id,commit,repository,verified}` and rejects a successful
+result without matching source proof. The existing MCP executor_status exposes
+the live pin support flag. The source may move upstream after task creation;
+the approved immutable SHA remains the only revision eligible for that task.
+
+A crash after RUNNING commit but before WebSocket delivery can leave the
+attempt lost; automatic re-execution is deliberately not implemented. Use
+a new request ID under fresh authorization, never mutate an old request.
+This is exactly-once Task creation, not a claim of exactly-once distributed
+process execution in the presence of arbitrary crashes.
+
+### Operational prerequisite
+
+Gateway migrations 0020–0024 and updated Gateway/shared code, updated
+Agent/shared code, and an active read-only Worker grant are required.
+The old code-only deploy manifests do not cover this release; do not use
+them as if they did. Deploy must be separately authorized and staged with
+the operator's verified live baseline; no allowlist/config change is implied.
+The existing control request `mvp-analyze-20261209-01` stays immutable.
+After deployment, use a new request ID and current `development` branch tip.

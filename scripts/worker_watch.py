@@ -217,8 +217,19 @@ def gateway_intake(gateway_url: str, worker_token: str, observation: dict,
             or value.get("state") != "admitted"
             or type(value.get("created")) is not bool):
         raise ValueError("unexpected Gateway intake acknowledgement")
-    return {"requestId": value["requestId"], "state": value["state"],
-            "created": value["created"]}
+    receipt = {"requestId": value["requestId"], "state": value["state"],
+               "created": value["created"]}
+    if "dispatchState" in value:
+        state = value["dispatchState"]
+        task_id = value.get("taskId")
+        if state == "created" and isinstance(task_id, str) and re.fullmatch(
+                r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", task_id):
+            receipt.update(dispatchState=state, taskId=task_id)
+        elif state == "not_authorized" and task_id is None:
+            receipt["dispatchState"] = state
+        else:
+            raise ValueError("unexpected Gateway dispatch acknowledgement")
+    return receipt
 
 
 def poll_once(state_file: Path, token: str | None) -> list[dict]:

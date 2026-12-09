@@ -410,6 +410,7 @@ class NodeAnnouncement(BaseModel):
     """
 
     agent_version: str | None = Field(default=None, max_length=64)
+    worker_source_pin: bool = False
     os: str | None = Field(default=None, max_length=120)
     arch: str | None = Field(default=None, max_length=60)
     engines: list[EngineAvailability] = Field(default_factory=list)
