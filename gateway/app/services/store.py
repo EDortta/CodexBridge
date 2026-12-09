@@ -753,7 +753,20 @@ async def create_task(
     require_active_binding: bool = False,
     mission_id: str | None = None,
     attempt_reason: str = "initial",
+    commit: bool = True,
 ) -> TaskModel:
+    """Create a task and its mission.
+
+    A caller holding a transaction may create a read-only task and its
+    idempotency record together by passing commit=False.
+    """
+    if not commit and (
+        not session.in_transaction()
+        or not require_active_binding
+        or request.mode != TaskMode.ANALYZE
+        or request.delivery is not None
+    ):
+        raise ValueError("transactional_task_requires_bound_analysis")
     executor = await session.get(ExecutorModel, request.executor_id)
     if executor is None or not executor.enabled:
         raise ValueError("unknown_or_disabled_executor")
@@ -885,6 +898,9 @@ async def create_task(
             "requested_by_email": requested_by_email,
         },
     )
+    if not commit:
+        await session.flush()
+        return task
     await session.commit()
     await session.refresh(task)
     # The pre-authorization IS an approval -- so it is resolved through the
