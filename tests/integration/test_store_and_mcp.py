@@ -1074,3 +1074,25 @@ async def test_failed_legacy_result_without_error_has_safe_fallback(db_session: 
     )
     result = await _read_task_surface(db_session, DummyHub(), "get_task_result", task.id)
     assert result["error_code"] == "execution_failed"
+
+
+@pytest.mark.asyncio
+async def test_bound_analysis_rolls_back_with_caller_transaction(db_session, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from gateway.app.models.entities import MissionModel, TaskModel
+
+    authorization = AsyncMock()
+    monkeypatch.setattr(store, "require_active_node_project_authorization", authorization)
+    async with db_session.begin():
+        task = await store.create_task(
+            db_session, _submit(False), executor_online=True,
+            require_active_binding=True, commit=False,
+        )
+        task_id = task.id
+        mission_id = task.mission_id
+        await db_session.rollback()
+
+    authorization.assert_awaited_once()
+    assert await db_session.get(TaskModel, task_id) is None
+    assert await db_session.get(MissionModel, mission_id) is None
