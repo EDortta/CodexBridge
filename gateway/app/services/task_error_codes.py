@@ -16,6 +16,9 @@ _EXACT_CODES = frozenset({
     "sensitive_policy_blocked",
     "engine_not_implemented",
     "execution_failed",
+    "worker_source_verification_failed",
+    "invalid_worker_source_scope",
+    "worker_dispatch_authorization_denied",
 })
 _CAPABILITY_CODE = re.compile(r"capability_not_configured:(analyze|review|test|edit|implement)\Z")
 

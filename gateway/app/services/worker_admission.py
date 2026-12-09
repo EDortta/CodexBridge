@@ -41,7 +41,7 @@ def canonical_digest(envelope: dict) -> str:
 
 async def record_admission(
     session: AsyncSession, *, worker: WorkerIdentityModel, envelope: dict,
-    project_allowed: bool = False,
+    project_allowed: bool = False, commit: bool = True,
 ) -> tuple[WorkerRequestModel, bool]:
     """Fail closed without an independent Gateway project/lease decision.
 
@@ -54,7 +54,7 @@ async def record_admission(
     digest = canonical_digest(envelope)
     existing = await session.get(WorkerRequestModel, (project, request_id))
     if existing is not None:
-        if existing.payload_sha256 != digest:
+        if existing.payload_sha256 != digest or existing.worker_id != worker.id:
             raise WorkerAdmissionError("request ID reused with different content")
         return existing, False
     row = WorkerRequestModel(
@@ -70,8 +70,9 @@ async def record_admission(
     except IntegrityError:
         # Raced with another transaction. Never dispatch on this path.
         other = await session.get(WorkerRequestModel, (project, request_id))
-        if other is None or other.payload_sha256 != digest:
+        if other is None or other.payload_sha256 != digest or other.worker_id != worker.id:
             raise WorkerAdmissionError("concurrent admission conflict")
         return other, False
-    await session.commit()
+    if commit:
+        await session.commit()
     return row, True

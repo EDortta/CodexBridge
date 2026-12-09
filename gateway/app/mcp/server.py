@@ -372,6 +372,7 @@ async def handle_mcp_call(
         payload = {
             "executor_id": executor.id,
             "connected": executor.connected,
+            "worker_source_pin": isinstance(hub, AgentHub) and hub.supports_worker_pin(executor.id),
             "last_seen_at": executor.last_seen_at.isoformat() if executor.last_seen_at else None,
         }
         result = _text_result(f"Executor {executor.id} is {'online' if executor.connected else 'offline'}.", payload)
@@ -566,6 +567,11 @@ async def handle_mcp_call(
         # are not. Legacy result envelopes receive the same safe fallback.
         if task.state == TaskState.FAILED.value:
             payload["error_code"] = task_failure_code(stored_result.get("error"))
+        correlation = await store.worker_correlation_for_task(session, task.id)
+        if correlation is not None:
+            expected = {"request_id": correlation.request_id, "commit": correlation.source_commit,
+                        "repository": correlation.repository}
+            payload["worker_source"] = {**expected, "verified": stored_result.get("worker_source") == expected}
         payload["task_id"] = task.id
         payload["state"] = task.state
         result = _text_result(f"Loaded result for task {task.id}.", payload)
@@ -575,6 +581,8 @@ async def handle_mcp_call(
         if parent is None:
             raise HTTPException(status_code=404, detail="unknown_task")
         require_task_access(parent)
+        if await store.worker_correlation_for_task(session, parent.id) is not None:
+            raise HTTPException(status_code=409, detail="worker_task_continuation_not_supported")
         request = SubmitTaskRequest(
             executor_id=parent.executor_id,
             project_id=parent.project_id,

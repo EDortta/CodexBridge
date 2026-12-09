@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import platform
+import tempfile
 
 import random
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,7 @@ from agent.codex_bridge_agent.forge.github import run_forge_operation
 from agent.codex_bridge_agent.file_ws_adapter import FileDispatchDenied, dispatch_file_task
 from agent.codex_bridge_agent.evidence_reader import list_evidence
 from agent.codex_bridge_agent.git_delivery import deliver_changes
-from agent.codex_bridge_agent.git_tools import run_git
+from agent.codex_bridge_agent.git_tools import run_git, prepare_pinned_analysis
 from agent.codex_bridge_agent.instructions import IssueResolutionError, build_task_instruction, resolve_issue_text
 from agent.codex_bridge_agent.issue_materialize import MaterializeError, materialize_epic
 from agent.codex_bridge_agent.runners.base import EngineNotImplementedError
@@ -416,6 +417,16 @@ class AgentService:
         # runner abstraction, so an unmodified gateway keeps dispatching
         # correctly against an upgraded executor.
         engine = envelope.payload.get("engine", "codex")
+        pin = envelope.payload.get("worker_source")
+        if "worker_source" in envelope.payload and (
+            not isinstance(pin, dict) or engine != "codex"
+            or envelope.payload.get("mode") != "analyze"
+            or any(envelope.payload.get(key) is not None for key in ("delivery", "continue_session_id", "issue_ref"))
+        ):
+            await websocket.send(self._envelope(AgentMessageType.TASK_RESULT, {
+                "task_id": task_id, "final_state": "failed", "error": "invalid_worker_source_scope",
+            }).model_dump_json())
+            return
         # Deterministic test instructions do not enter a coding LLM runner.
         if engine == "file":
             await self._handle_file_dispatch(websocket, envelope)
@@ -455,6 +466,7 @@ class AgentService:
         # task" and got a live (or just-finished) task marked CANCELLED out
         # from under it (issue #17 council round 2, "the second caller").
         self.runners.mark_dispatched(task_id, engine)
+        pinned_checkout = None
         try:
             # The Gateway requires a valid state for accepted task ACKs.
             await websocket.send(
@@ -465,7 +477,7 @@ class AgentService:
                 ).model_dump_json()
             )
             project = self.projects.get(project_id)
-            if project is None and self.settings.auto_project_root:
+            if project is None and self.settings.auto_project_root and pin is None:
                 # Opt-in fallback (see `AgentSettings.auto_project_root`'s own
                 # docstring for the tradeoff): only reached once the static
                 # allowlist has already said no.
@@ -656,6 +668,21 @@ class AgentService:
             # counter, never two independently-numbered ones colliding on
             # the same `offset` values.
             sandbox = _sandbox_for(decision.level, allow_workspace_write=self.settings.allow_workspace_write)
+            if pin is not None:
+                # Pin verification precedes the provider. The operator's live
+                # worktree may be dirty or on an entirely different branch.
+                try:
+                    pinned_checkout = tempfile.TemporaryDirectory(prefix="codexbridge-worker-")
+                    destination = Path(pinned_checkout.name) / "source"
+                    await prepare_pinned_analysis(Path(root), destination, pin)
+                    root = destination
+                except (OSError, ValueError):
+                    await websocket.send(self._envelope(AgentMessageType.TASK_RESULT, {
+                        "task_id": task_id, "final_state": "failed", "error": "worker_source_verification_failed",
+                    }).model_dump_json())
+                    return
+                sandbox = SANDBOX_READ_ONLY
+                await send_log("stdout", "Worker source verified: " + pin["commit"])
             try:
                 result = await runner.run_task(
                     task_id=task_id,
@@ -733,9 +760,23 @@ class AgentService:
                     is_cancelled=lambda: self.runners.is_cancel_requested(task_id),
                 )
                 result["delivery"] = delivery_outcome.to_dict()
+            if pin is not None:
+                # Recheck the isolated checkout after the provider exits as
+                # a second fail-closed guard against a sandbox regression.
+                checked_head = await self._git_value(Path(root), "rev-parse", "HEAD")
+                checked_dirty = await self._git_dirty(Path(root))
+                if checked_head != pin["commit"] or checked_dirty is not False:
+                    result = {"task_id": task_id, "final_state": "failed",
+                              "error": "worker_source_verification_failed"}
+                else:
+                    result["worker_source"] = pin
             await websocket.send(self._envelope(AgentMessageType.TASK_RESULT, result).model_dump_json())
         finally:
-            self.runners.forget(task_id)
+            try:
+                if pinned_checkout is not None:
+                    pinned_checkout.cleanup()
+            finally:
+                self.runners.forget(task_id)
 
     async def _build_announcement(self) -> NodeAnnouncement:
         """Issue #73 Stage 2: the `hello` payload's real content.
@@ -771,6 +812,7 @@ class AgentService:
         try:
             return NodeAnnouncement(
                 agent_version=AGENT_VERSION,
+                worker_source_pin=True,
                 os=platform.system(),
                 arch=platform.machine(),
                 engines=await self.runners.probe_all(),

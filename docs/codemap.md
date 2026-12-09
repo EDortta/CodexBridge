@@ -79,7 +79,7 @@ gateway/
         auth.py  — "Sign-in, renewal, revocation, and what the actor may actually do."
         authorizations.py  — "The explicit operator grant: `POST .../authorize` and `.../revoke`."
         control_ui.py  — "CodexBridge Control — the first server-rendered screens (issue #73 Stage 5)."
-        worker_intake.py  — "Authenticated Worker intake route; never dispatches."
+        worker_intake.py  — "Authenticated Worker intake and authorized Gateway dispatch route."
         worker_activations.py  — "Operator-only Worker activation API."
         password_recovery.py  — "Browser password recovery and reset routes."
         conversations.py  — "Conversations and contextual messaging — issue #10."
@@ -3997,3 +3997,16 @@ tests/
 - `test_agent_profiles_are_separate_and_bounded`
 - `test_agent_staging_uses_only_manifest_profile_files`
 - `test_worker_rejects_profile_path_mismatch_before_any_live_action`
+
+### `gateway/app/services/worker_dispatch.py`
+
+Serialized admission, execution gate, atomic correlation and queue-time revalidation.
+
+### `tests/integration/test_worker_dispatch.py`
+
+Worker admission, concurrent replay, Agent pin and MCP result integration tests.
+
+### `scripts/accept_worker_analyze.py`
+
+Operator-gated acceptance: publish an immutable Git request, observe twice using
+the Worker transport, consult MCP terminal result, and publish sanitized evidence.
