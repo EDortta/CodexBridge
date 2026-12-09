@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "requestId": "mvp-analyze-20261209-01",
+  "project": "codexbridge",
+  "operation": "analyze",
+  "source": {
+    "branch": "development",
+    "commit": "4f0522e125243fade75d3cca07844d1981180ad8"
+  },
+  "targets": {
+    "mode": "selected",
+    "nodes": [
+      "devel3"
+    ]
+  },
+  "parameters": {}
+}
