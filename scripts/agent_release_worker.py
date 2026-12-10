@@ -13,6 +13,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -100,11 +101,25 @@ def apply(stage: Path) -> dict:
               "ws_verified": False}
     manifest = json.loads((stage / "manifest.json").read_text())
     profile = manifest.get("profile")
-    if (manifest.get("schema") != 1 or profile not in FILES_BY_PROFILE or
-            list(manifest.get("files", [])) != list(FILES_BY_PROFILE[profile])):
+    generic = profile == "ref-code-only"
+    files = manifest.get("files", [])
+    if generic:
+        valid = (isinstance(files, list) and 0 < len(files) <= 500
+                 and all(isinstance(n, str) and re.fullmatch(r"(?:agent|shared)/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py", n) for n in files)
+                 and len(set(files)) == len(files)
+                 and isinstance(manifest.get("baseline_sha256"), dict)
+                 and isinstance(manifest.get("desired_sha256"), dict)
+                 and set(manifest["baseline_sha256"]) == set(files)
+                 and set(manifest["desired_sha256"]) == set(files)
+                 and all(v is None or isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)
+                         for v in manifest["baseline_sha256"].values())
+                 and all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)
+                         for v in manifest["desired_sha256"].values()))
+    else:
+        valid = profile in FILES_BY_PROFILE and list(files) == list(FILES_BY_PROFILE[profile])
+    if manifest.get("schema") != 1 or not valid:
         result["reason"] = "manifest_invalid"
         return result
-    files = FILES_BY_PROFILE[profile]
     root = Path(manifest["active_root"]).resolve(strict=True)
     # Only deploy to the exact originally authorized worktree, never symlinks.
     if root != ACTIVE_ROOT.resolve(strict=True):
@@ -140,13 +155,16 @@ def apply(stage: Path) -> dict:
     for name in files:
         source = stage / name
         dest = root / name
-        if source.is_symlink() or dest.is_symlink() or not source.is_file():
+        if (source.is_symlink() or dest.is_symlink() or not source.is_file()
+                or not dest.parent.is_dir() or dest.parent.resolve() != dest.parent):
             result["reason"] = "source_invalid"
             return result
         if digest(source) != manifest["desired_sha256"][name]:
             result["reason"] = "source_mismatch"
             return result
-        if digest(dest) != manifest["baseline_sha256"][name]:
+        baseline = manifest["baseline_sha256"][name]
+        if (baseline is None and (not generic or dest.exists())
+                or baseline is not None and (not dest.is_file() or digest(dest) != baseline)):
             result["reason"] = "installed_mismatch"
             return result
         compile(source.read_bytes(), name, "exec")
@@ -155,8 +173,9 @@ def apply(stage: Path) -> dict:
     for name in files:
         path = backup / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / name, path)
-    modified = False
+        if manifest["baseline_sha256"][name] is not None:
+            shutil.copy2(root / name, path)
+    modified = []
     committed = False
     release_head = None
     try:
@@ -166,8 +185,14 @@ def apply(stage: Path) -> dict:
             if tmp.exists():
                 raise RuntimeError("stale_temp")
             shutil.copy2(stage / name, tmp)
-            os.replace(tmp, dest)
-            modified = True
+            if manifest["baseline_sha256"][name] is None:
+                try:
+                    os.link(tmp, dest, follow_symlinks=False)
+                finally:
+                    tmp.unlink()
+            else:
+                os.replace(tmp, dest)
+            modified.append(name)
         git(root, "add", "--", *files)
         git(root, "commit", "-m", "release(agent): apply " + profile + " modules")
         committed = True
@@ -190,11 +215,21 @@ def apply(stage: Path) -> dict:
                         raise RuntimeError("drift_during_rollback")
                     git(root, "revert", "--no-edit", "HEAD")
                 else:
-                    for name in files:
-                        shutil.copy2(backup / name, root / name)
-                    git(root, "reset", "--", *files)
-                restored = all(digest(root / name) == manifest["baseline_sha256"][name]
-                               for name in files)
+                    # Refuse to overwrite changes from another actor.
+                    for name in modified:
+                        dest = root / name
+                        before = manifest["baseline_sha256"][name]
+                        if dest.is_symlink() or (dest.exists() and digest(dest) not in (before, manifest["desired_sha256"][name])):
+                            raise RuntimeError("rollback_drift")
+                        if before is None and dest.exists():
+                            dest.unlink()
+                        elif before is not None:
+                            shutil.copy2(backup / name, dest)
+                    git(root, "reset", "--", *modified)
+                restored = all(
+                    (not (root / name).exists() if manifest["baseline_sha256"][name] is None
+                     else digest(root / name) == manifest["baseline_sha256"][name])
+                    for name in files)
                 if not restored:
                     raise RuntimeError("rollback_hash_mismatch")
                 restore_pid = service_pid()

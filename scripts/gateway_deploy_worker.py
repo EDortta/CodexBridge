@@ -95,11 +95,12 @@ def validate(stage: Path) -> tuple[list[dict], str]:
     if manifest_path.is_symlink():
         raise ValueError("invalid_manifest")
     manifest = json.loads(manifest_path.read_text())
-    if (manifest.get("schema") != 1 or manifest.get("profile") != "code-only"
+    if (manifest.get("schema") != 1 or manifest.get("profile") not in ("code-only", "ref-code-only")
             or manifest.get("target") != "frida"):
         raise ValueError("invalid_manifest")
+    generic = manifest.get("profile") == "ref-code-only"
     entries = manifest.get("files")
-    if not isinstance(entries, list) or not entries or len(entries) > 25:
+    if not isinstance(entries, list) or not entries or len(entries) > (500 if generic else 25):
         raise ValueError("invalid_manifest")
     names = set()
     for entry in entries:
@@ -115,9 +116,9 @@ def validate(stage: Path) -> tuple[list[dict], str]:
         else:
             raise ValueError("invalid_manifest")
         name = entry["path"]
-        if not isinstance(name, str) or not name.startswith("gateway/") or (
-            ".." in Path(name).parts or name in names
-        ):
+        if (not isinstance(name, str) or name in names
+                or (generic and not re.fullmatch(r"(?:gateway|shared)/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py", name))
+                or (not generic and (not name.startswith("gateway/") or ".." in Path(name).parts))):
             raise ValueError("invalid_manifest")
         names.add(name)
         if (not isinstance(entry["target_sha256"], str) or not HEX.fullmatch(entry["target_sha256"])
@@ -133,15 +134,24 @@ def validate(stage: Path) -> tuple[list[dict], str]:
                 parent.resolve(strict=True) != parent or destination.is_symlink()):
             raise ValueError("invalid_target")
         if operation == "create":
-            if name != "gateway/app/services/task_error_codes.py":
+            if not generic and name != "gateway/app/services/task_error_codes.py":
                 raise ValueError("invalid_target")
-            if destination.exists() or destination.is_symlink():
+            if destination.exists() and (not generic or not destination.is_file()
+                                         or digest(destination) != entry["target_sha256"]):
                 raise ValueError("invalid_target")
         elif not destination.is_file():
             raise ValueError("invalid_target")
         if digest(source) != entry["target_sha256"]:
             raise ValueError("source_mismatch")
         compile(source.read_bytes(), name, "exec")
+    if generic:
+        inventory = manifest.get("runtime_sha256")
+        if (not isinstance(inventory, dict) or not inventory or len(inventory) > 2000
+                or any(not re.fullmatch(r"(?:gateway|shared)/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py", name)
+                       or not isinstance(checksum, str) or not HEX.fullmatch(checksum)
+                       for name, checksum in inventory.items())
+                or any(inventory.get(e["path"]) != e["target_sha256"] for e in entries)):
+            raise ValueError("invalid_manifest")
     return entries, manifest.get("commit", "")
 
 
@@ -171,6 +181,21 @@ def install(source: Path, destination: Path, marker: str, *, create: bool = Fals
         os.replace(temp, destination)
 
 
+def runtime_matches(inventory: dict, overrides: dict) -> bool:
+    """Check the whole approved runtime, with changed paths at their baseline."""
+    for name, wanted in inventory.items():
+        path = DEST / name
+        if path.is_symlink() or not path.parent.is_dir() or path.parent.resolve() != path.parent:
+            return False
+        expected = overrides.get(name, wanted)
+        if expected is None:
+            if path.exists():
+                return False
+        elif not path.is_file() or digest(path) != expected:
+            return False
+    return True
+
+
 def apply(stage: Path) -> dict:
     ident = stage.name
     receipt = {
@@ -179,10 +204,13 @@ def apply(stage: Path) -> dict:
     }
     try:
         entries, _commit = validate(stage)
+        manifest_file = stage / "manifest.json"
+        inventory = (json.loads(manifest_file.read_text()).get("runtime_sha256", {})
+                     if manifest_file.is_file() else {})
     except (OSError, ValueError, json.JSONDecodeError, SyntaxError):
         receipt["reason"] = "invalid_manifest"
         return receipt
-    current = [None if e.get("operation") == "create" else digest(DEST / e["path"]) for e in entries]
+    current = [None if not (DEST / e["path"]).exists() else digest(DEST / e["path"]) for e in entries]
     previous = [e["previous_sha256"] for e in entries]
     target = [e["target_sha256"] for e in entries]
     if all(
@@ -190,11 +218,12 @@ def apply(stage: Path) -> dict:
         and digest(DEST / e["path"]) == e["target_sha256"]
         for e in entries
     ):
-        receipt.update(status="already_current", reason="none", healthy=health())
+        receipt.update(status="already_current", reason="none",
+                       healthy=runtime_matches(inventory, {}) and health())
         if not receipt["healthy"]:
             receipt.update(status="failed", reason="preflight_unhealthy")
         return receipt
-    if current != previous:
+    if current != previous or not runtime_matches(inventory, dict(zip((e["path"] for e in entries), previous))):
         receipt["reason"] = "baseline_unknown"
         return receipt
     if not health():
@@ -212,17 +241,17 @@ def apply(stage: Path) -> dict:
         if e.get("operation") != "create":
             target_backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             shutil.copy2(source, target_backup)
-    changed = False
+    changed = []
     try:
         for e in entries:
             install(stage / e["path"], DEST / e["path"], ident,
                     create=e.get("operation") == "create")
-            changed = True
+            changed.append(e)
         if not restart():
             raise RuntimeError("restart_failed")
         if not ready():
             raise RuntimeError("post_apply_unhealthy")
-        if [digest(DEST / e["path"]) for e in entries] != target:
+        if [digest(DEST / e["path"]) for e in entries] != target or not runtime_matches(inventory, {}):
             raise RuntimeError("source_mismatch")
         receipt.update(status="deployed", reason="none", healthy=True)
     except Exception as error:
@@ -241,7 +270,7 @@ def apply(stage: Path) -> dict:
                         not (DEST / e["path"]).is_file() or
                         digest(DEST / e["path"]) != e["target_sha256"]
                     )
-                    for e in entries if e.get("operation") == "create"
+                    for e in changed if e.get("operation") == "create"
                 ):
                     raise RuntimeError("rollback_drift")
                 if any(
@@ -250,10 +279,10 @@ def apply(stage: Path) -> dict:
                     digest(DEST / e["path"]) not in (
                         e["previous_sha256"], e["target_sha256"]
                     )
-                    for e in entries if e.get("operation") != "create"
+                    for e in changed if e.get("operation") != "create"
                 ):
                     raise RuntimeError("rollback_drift")
-                for e in reversed(entries):
+                for e in reversed(changed):
                     dest = DEST / e["path"]
                     if e.get("operation") == "create":
                         if dest.exists():

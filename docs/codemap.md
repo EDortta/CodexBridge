@@ -3845,6 +3845,27 @@ tests/
 
 > Deterministic tests for safe PR145 Gateway application, baseline denial, idempotency and rollback outcomes.
 
+### `scripts/codexbridge-deploy`
+
+> Single operator CLI for explicit Git release refs, read-only preflight, authorized apply and receipt recovery.
+
+### `scripts/codexbridge_deploy.py`
+
+> Ref selection and code-only release planning for the existing Gateway and Agent deployment controllers. Resolves origin branches to immutable commits without switching worktrees, checks installed digests and release boundaries.
+
+- `resolve_ref(ref)`
+- `runtime_tree(commit, target)`
+- `validate_range(base, desired, target)`
+- `agent_plan(base, desired, before, after)`
+- `gateway_plan(base, desired, before, after)`
+- `last_base(controller)`
+- `ensure_no_pending(controller)`
+- `main(argv)`
+
+### `tests/unit/test_unified_deploy.py`
+
+> Temporary Git repositories and mocked service tests for pinning, read-only planning, drift denial, exact apply and new-module rollback.
+
 ### `scripts/deploy_gateway.py`
 
 > Canonical deploy entrypoint. Validates declarative release, stages over SSH, launches detached remote worker, reconciles receipts, publishes sanitized evidence.
@@ -3909,7 +3930,7 @@ tests/
 
 ### `scripts/agent_release_worker.py`
 
-> Independent systemd-user worker updating precisely two Agent modules in the approved feature worktree via release commit; rollback by revert and service restart; local durable receipt.
+> Independent systemd-user worker updating bounded Python modules in the approved feature worktree via release commit; rollback by revert and service restart; local durable receipt.
 
 - `cmd(*args, cwd, timeout)`
 - `digest(path)`

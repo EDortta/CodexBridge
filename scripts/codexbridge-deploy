@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+from codexbridge_deploy import main
+
+raise SystemExit(main())
