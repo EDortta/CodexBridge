@@ -1096,3 +1096,55 @@ async def test_bound_analysis_rolls_back_with_caller_transaction(db_session, mon
     authorization.assert_awaited_once()
     assert await db_session.get(TaskModel, task_id) is None
     assert await db_session.get(MissionModel, mission_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["verified", "legacy", "wrong_branch", "unexpected_push", "no_changes"])
+async def test_explicit_branch_result_requires_agent_proof(db_session, case):
+    from shared.protocol import DeliveryRequest
+    from gateway.app.models.entities import MissionEventModel
+    task = await store.create_task(
+        db_session, _submit(True).model_copy(update={
+            "mode": TaskMode.IMPLEMENT,
+            "delivery": DeliveryRequest(branch="feature/control-navigation", allow_push=False),
+        }), executor_online=True)
+    task = await store.update_task_state(db_session, task.id, TaskState.RUNNING)
+    await store.append_log(db_session, task.id, 1, "stderr", "workspace verified",
+                           lifecycle_event="workspace_verified")
+    await store.append_log(db_session, task.id, 2, "stdout", "untrusted",
+                           lifecycle_event="secret arbitrary event")
+    proof = {
+        "workspace_verified": True, "changes_observed": True,
+        "branch": "feature/control-navigation", "base_branch": "development",
+        "base_commit": "a" * 40, "result_commit": "b" * 40,
+        "events": ["workspace_verified", "result_verified"],
+        "publication_status": "disabled", "raw_path": "/home/private",
+    }
+    result = {
+        "final_state": "completed", "return_code": 0, "no_changes": False,
+        "execution_lifecycle": proof,
+        "delivery": {"branch": "feature/control-navigation", "outcome": "committed_only",
+                     "pushed": False, "commit": "b" * 40},
+    }
+    if case == "legacy":
+        del result["execution_lifecycle"]
+    elif case == "wrong_branch":
+        proof["branch"] = "feature/wrong"
+    elif case == "unexpected_push":
+        result["delivery"]["pushed"] = True
+    elif case == "no_changes":
+        proof["changes_observed"] = False
+    task = await store.store_result(db_session, task.id, result, TaskState.COMPLETED)
+    mcp = await _read_task_surface(db_session, DummyHub(), "get_task_result", task.id)
+    if case == "verified":
+        assert mcp["state"] == "completed"
+        assert mcp["execution_lifecycle"]["base_commit"] == "a" * 40
+        assert "raw_path" not in mcp["execution_lifecycle"]
+    else:
+        assert mcp["state"] == "failed"
+        assert mcp["error_code"] == "execution_lifecycle_unverified"
+    rows = (await db_session.execute(select(MissionEventModel).where(
+        MissionEventModel.mission_id == task.mission_id,
+        MissionEventModel.event_type == "task.execution_lifecycle",
+    ))).scalars().all()
+    assert [json.loads(row.payload_json) for row in rows] == [{"stage": "workspace_verified"}]

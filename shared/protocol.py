@@ -202,6 +202,16 @@ class TaskPriority(str, Enum):
     HIGH = "high"
 
 
+# Agent-observed lifecycle stages; arbitrary provider output is never an event.
+EXECUTION_LIFECYCLE_STAGES = frozenset({
+    "workspace_provisioning", "workspace_verified", "workspace_failed",
+    "engine_started", "engine_finished", "result_verified", "result_failed",
+    "workspace_retained", "delivery_started", "delivery_verified", "delivery_failed",
+    "execution_finished", "evidence_disabled", "evidence_unavailable", "evidence_queued",
+    "evidence_published", "evidence_enqueue_failed", "evidence_publisher_error",
+})
+
+
 class AgentMessageType(str, Enum):
     HELLO = "hello"
     HELLO_ACK = "hello_ack"
@@ -411,6 +421,7 @@ class NodeAnnouncement(BaseModel):
 
     agent_version: str | None = Field(default=None, max_length=64)
     worker_source_pin: bool = False
+    execution_lifecycle: bool = False
     os: str | None = Field(default=None, max_length=120)
     arch: str | None = Field(default=None, max_length=60)
     engines: list[EngineAvailability] = Field(default_factory=list)

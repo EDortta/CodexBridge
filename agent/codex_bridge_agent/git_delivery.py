@@ -237,6 +237,7 @@ async def deliver_changes(
     engine: str,
     send_log: LogSender,
     is_cancelled: Callable[[], bool] | None = None,
+    expected_base_commit: str | None = None,
 ) -> DeliveryOutcome:
     """Commits (and, if authorized, pushes) whatever a completed task changed.
 
@@ -291,22 +292,32 @@ async def deliver_changes(
         if forbidden_reason is not None:
             return _refused(f"forbidden_path:{forbidden_reason}:{path}", delivery)
 
-    code, _, _ = await run_git(project_root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
-    branch_exists = code == 0
-    created_branch = not branch_exists
-    if branch_exists:
-        code, _, err = await run_git(project_root, "switch", branch)
+    if expected_base_commit is not None:
+        # The Agent provisioned this exact branch before running the engine.
+        # Never switch to another checkout or re-resolve a moving base here.
+        code, current, _ = await run_git(project_root, "branch", "--show-current")
+        if code != 0 or current.strip() != branch:
+            return _refused("checkout_conflict", delivery, staged_paths=staged_paths)
+        created_branch = True
     else:
-        code, _, err = await run_git(project_root, "switch", "-c", branch, delivery.base_branch)
-    if code != 0:
-        return _refused("checkout_conflict", delivery, staged_paths=staged_paths)
-    await send_log(
-        "stderr",
-        f"task.branch_created:{branch}" if created_branch else f"task.branch_switched:{branch}",
-    )
+        code, _, _ = await run_git(project_root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+        branch_exists = code == 0
+        created_branch = not branch_exists
+        if branch_exists:
+            code, _, err = await run_git(project_root, "switch", branch)
+        else:
+            code, _, err = await run_git(project_root, "switch", "-c", branch, delivery.base_branch)
+        if code != 0:
+            return _refused("checkout_conflict", delivery, staged_paths=staged_paths)
+        await send_log(
+            "stderr",
+            f"task.branch_created:{branch}" if created_branch else f"task.branch_switched:{branch}",
+        )
 
     code, head_out, _ = await run_git(project_root, "rev-parse", "HEAD")
     head_before = head_out.strip() if code == 0 else None
+    if expected_base_commit is not None and head_before != expected_base_commit:
+        return _refused("base_commit_mismatch", delivery, staged_paths=staged_paths)
 
     code, _, err = await run_git(project_root, "add", "--", *staged_paths)
     if code != 0:

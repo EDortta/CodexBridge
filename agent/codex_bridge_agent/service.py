@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import json
 import platform
 import tempfile
 
@@ -24,6 +25,8 @@ from agent.codex_bridge_agent.forge.base import ForgeOutcome
 from agent.codex_bridge_agent.forge.github import run_forge_operation
 from agent.codex_bridge_agent.file_ws_adapter import FileDispatchDenied, dispatch_file_task
 from agent.codex_bridge_agent.evidence_reader import list_evidence
+from agent.codex_bridge_agent.execution_evidence import publish_execution_evidence
+from agent.codex_bridge_agent.mission_worktree import MissionWorktreeError, acquire_mission_worktree
 from agent.codex_bridge_agent.git_delivery import deliver_changes
 from agent.codex_bridge_agent.git_tools import run_git, prepare_pinned_analysis
 from agent.codex_bridge_agent.instructions import IssueResolutionError, build_task_instruction, resolve_issue_text
@@ -498,111 +501,17 @@ class AgentService:
 
             offset = 0
 
-            async def send_log(stream: str, line: str) -> None:
+            async def send_log(stream: str, line: str, *, lifecycle_event: str | None = None) -> None:
                 nonlocal offset
                 offset += 1
                 await websocket.send(
                     self._envelope(
                         AgentMessageType.TASK_LOG,
-                        {"task_id": task_id, "offset": offset, "stream": stream, "line": line},
+                        {"task_id": task_id, "offset": offset, "stream": stream, "line": line,
+                         **({"lifecycle_event": lifecycle_event} if lifecycle_event else {})},
                     ).model_dump_json()
                 )
 
-            # WK-20260830-chatgpt-entry-provider-and-delivery, issue #65: the
-            # gateway never learns a project's real path
-            # (`docs/architecture.md`), so `issue_ref` is resolved HERE, not
-            # on the gateway. Failure is a typed error, never a traceback.
-            #
-            # WK-20260902-forge-binding, issue #79/#80 (PR B4): `gh:N` is the
-            # one shape `resolve_issue_text` still refuses unconditionally
-            # (it is file resolution only -- see its own docstring). A bound
-            # project resolves it here instead, through the same READ forge
-            # path (`ForgeOperationKind.ISSUE_VIEW`) every other forge
-            # operation uses, including the live `repo_identity` confirmation
-            # against this workspace's real remote
-            # (`forge.github._confirm_repo_identity_live`) -- never cached,
-            # never skipped for a read. `forge_repo_identity` is present on
-            # the envelope only when the gateway found this project bound at
-            # dispatch time (`AgentHub.dispatch_next`); its absence here
-            # means "not bound" and gets the exact same typed refusal `gh:N`
-            # has always gotten, byte for byte.
-            #
-            # INVARIANT: the issue text resolved below -- from a file OR from
-            # the forge -- reaches ONLY `build_task_instruction`'s
-            # `issue_text` parameter, inside `--- BEGIN UNTRUSTED ISSUE
-            # CONTENT ---`, a few lines down. It never reaches `request`
-            # (built right after this block) or `evaluate_task_policy`, which
-            # only ever sees `envelope.payload["instruction"]` -- the
-            # operator's own words, assembled by the gateway BEFORE this
-            # method runs. A public repository's issue is writable by anyone
-            # with a GitHub account; letting its text influence policy
-            # classification would let a stranger force (or dodge) a
-            # sensitive-approval gate on this operator's task by choosing
-            # what to write in an issue they do not control access to.
-            # `tests/unit/test_agent_service.py` proves this directly for the
-            # forge path, the same way it already did for `docs:NNN`.
-            issue_ref = envelope.payload.get("issue_ref")
-            issue_text: str | None = None
-            if issue_ref and issue_ref.startswith("gh:"):
-                forge_repo_identity = envelope.payload.get("forge_repo_identity")
-                if forge_repo_identity is None:
-                    await websocket.send(
-                        self._envelope(
-                            AgentMessageType.TASK_RESULT,
-                            {
-                                "task_id": task_id,
-                                "final_state": TaskState.FAILED.value,
-                                "error": "issue_source_unsupported",
-                            },
-                        ).model_dump_json()
-                    )
-                    return
-                try:
-                    issue_number = int(issue_ref.split(":", 1)[1])
-                except ValueError:
-                    await websocket.send(
-                        self._envelope(
-                            AgentMessageType.TASK_RESULT,
-                            {"task_id": task_id, "final_state": TaskState.FAILED.value, "error": "issue_ref_invalid"},
-                        ).model_dump_json()
-                    )
-                    return
-                view_operation = ForgeOperationRequest(
-                    kind=ForgeOperationKind.ISSUE_VIEW,
-                    repo_identity=forge_repo_identity,
-                    issue_number=issue_number,
-                )
-                outcome = await run_forge_operation(
-                    project_root=Path(root),
-                    operation=view_operation,
-                    settings=self.settings,
-                    task_id=task_id,
-                    send_log=send_log,
-                )
-                if outcome.outcome != "succeeded":
-                    await websocket.send(
-                        self._envelope(
-                            AgentMessageType.TASK_RESULT,
-                            {
-                                "task_id": task_id,
-                                "final_state": TaskState.FAILED.value,
-                                "error": outcome.reason or "forge_issue_view_failed",
-                            },
-                        ).model_dump_json()
-                    )
-                    return
-                issue_text = f"Title: {outcome.issue_title or ''}\n\n{outcome.issue_body or ''}"
-            elif issue_ref:
-                try:
-                    issue_text = resolve_issue_text(Path(root), issue_ref)
-                except IssueResolutionError as exc:
-                    await websocket.send(
-                        self._envelope(
-                            AgentMessageType.TASK_RESULT,
-                            {"task_id": task_id, "final_state": TaskState.FAILED.value, "error": exc.code},
-                        ).model_dump_json()
-                    )
-                    return
             request = SubmitTaskRequest(
                 executor_id=self.settings.executor_id,
                 project_id=project_id,
@@ -683,12 +592,150 @@ class AgentService:
                     return
                 sandbox = SANDBOX_READ_ONLY
                 await send_log("stdout", "Worker source verified: " + pin["commit"])
+            delivery_payload = envelope.payload.get("delivery")
+            lifecycle = None
+            workspace = None
+
+            async def stage(name: str) -> None:
+                lifecycle["events"].append(name)
+                await send_log("stderr", "task.lifecycle:" + json.dumps({
+                    "event": name, "task_id": task_id,
+                }, separators=(",", ":")), lifecycle_event=name)
+
+            async def finish(result: dict) -> None:
+                if lifecycle is not None:
+                    await stage("execution_finished")
+                    result["execution_lifecycle"] = lifecycle
+                    publication, run_id = await asyncio.to_thread(
+                        publish_execution_evidence, self.settings, project_id, task_id,
+                        envelope.payload.get("mission_id"), lifecycle, result["final_state"],
+                    )
+                    lifecycle["publication_status"] = publication
+                    if run_id is not None:
+                        lifecycle["evidence_run_id"] = run_id
+                    await send_log("stderr", "task.lifecycle:evidence_" + lifecycle["publication_status"],
+                                   lifecycle_event="evidence_" + lifecycle["publication_status"])
+                await websocket.send(self._envelope(AgentMessageType.TASK_RESULT, result).model_dump_json())
+
+            if delivery_payload is not None:
+                lifecycle = {"events": [], "workspace_verified": False}
+                await stage("workspace_provisioning")
+                try:
+                    delivery = DeliveryRequest.model_validate(delivery_payload)
+                    if (request.mode not in (TaskMode.EDIT, TaskMode.IMPLEMENT)
+                            or sandbox != SANDBOX_WORKSPACE_WRITE or engine != "codex"
+                            or envelope.payload.get("continue_session_id")):
+                        raise MissionWorktreeError("write scope required")
+                    if delivery.allow_push and (not self.settings.allow_git_delivery or not approved_sensitive):
+                        raise MissionWorktreeError("delivery not authorized")
+                    managed = Path(self.settings.mission_worktree_root).expanduser()
+                    if managed.resolve().is_relative_to(Path(root).resolve()):
+                        raise MissionWorktreeError("managed root overlaps active checkout")
+                    managed.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    if managed.is_symlink() or managed.stat().st_mode & 0o022:
+                        raise MissionWorktreeError("unsafe worktree root")
+                    workspace = await acquire_mission_worktree(
+                        Path(root), managed, task_id, 1,
+                        base_branch=delivery.base_branch, requested_branch=delivery.branch,
+                    )
+                    root = workspace.worktree_path
+                    if (await self._git_value(root, "branch", "--show-current") != workspace.branch_name
+                            or await self._git_value(root, "rev-parse", "HEAD") != workspace.base_commit
+                            or await self._git_dirty(root) is not False):
+                        raise MissionWorktreeError("workspace verification failed")
+                    lifecycle.update(branch=workspace.branch_name, base_branch=workspace.base_branch,
+                                     base_commit=workspace.base_commit, workspace_verified=True)
+                    await stage("workspace_verified")
+                except (OSError, ValueError, MissionWorktreeError, ValidationError):
+                    await stage("workspace_failed")
+                    await finish({"task_id": task_id, "final_state": "failed",
+                                  "error": "workspace_provisioning_failed"})
+                    return
+            # WK-20260830-chatgpt-entry-provider-and-delivery, issue #65: the
+            # gateway never learns a project's real path
+            # (`docs/architecture.md`), so `issue_ref` is resolved HERE, not
+            # on the gateway. Failure is a typed error, never a traceback.
+            #
+            # WK-20260902-forge-binding, issue #79/#80 (PR B4): `gh:N` is the
+            # one shape `resolve_issue_text` still refuses unconditionally
+            # (it is file resolution only -- see its own docstring). A bound
+            # project resolves it here instead, through the same READ forge
+            # path (`ForgeOperationKind.ISSUE_VIEW`) every other forge
+            # operation uses, including the live `repo_identity` confirmation
+            # against this workspace's real remote
+            # (`forge.github._confirm_repo_identity_live`) -- never cached,
+            # never skipped for a read. `forge_repo_identity` is present on
+            # the envelope only when the gateway found this project bound at
+            # dispatch time (`AgentHub.dispatch_next`); its absence here
+            # means "not bound" and gets the exact same typed refusal `gh:N`
+            # has always gotten, byte for byte.
+            #
+            # INVARIANT: the issue text resolved below -- from a file OR from
+            # the forge -- reaches ONLY `build_task_instruction`'s
+            # `issue_text` parameter, inside `--- BEGIN UNTRUSTED ISSUE
+            # CONTENT ---`, a few lines down. It never reaches `request`
+            # (built right after this block) or `evaluate_task_policy`, which
+            # only ever sees `envelope.payload["instruction"]` -- the
+            # operator's own words, assembled by the gateway BEFORE this
+            # method runs. A public repository's issue is writable by anyone
+            # with a GitHub account; letting its text influence policy
+            # classification would let a stranger force (or dodge) a
+            # sensitive-approval gate on this operator's task by choosing
+            # what to write in an issue they do not control access to.
+            # `tests/unit/test_agent_service.py` proves this directly for the
+            # forge path, the same way it already did for `docs:NNN`.
+            issue_ref = envelope.payload.get("issue_ref")
+            issue_text: str | None = None
+            if issue_ref and issue_ref.startswith("gh:"):
+                forge_repo_identity = envelope.payload.get("forge_repo_identity")
+                if forge_repo_identity is None:
+                    await finish({"task_id": task_id, "final_state": "failed",
+                                  "error": "issue_source_unsupported"})
+                    return
+                try:
+                    issue_number = int(issue_ref.split(":", 1)[1])
+                except ValueError:
+                    await finish({"task_id": task_id, "final_state": TaskState.FAILED.value, "error": "issue_ref_invalid"})
+                    return
+                view_operation = ForgeOperationRequest(
+                    kind=ForgeOperationKind.ISSUE_VIEW,
+                    repo_identity=forge_repo_identity,
+                    issue_number=issue_number,
+                )
+                outcome = await run_forge_operation(
+                    project_root=Path(root),
+                    operation=view_operation,
+                    settings=self.settings,
+                    task_id=task_id,
+                    send_log=send_log,
+                )
+                if outcome.outcome != "succeeded":
+                    await finish({"task_id": task_id, "final_state": "failed",
+                                  "error": outcome.reason or "forge_issue_view_failed"})
+                    return
+                issue_text = f"Title: {outcome.issue_title or ''}\n\n{outcome.issue_body or ''}"
+            elif issue_ref:
+                try:
+                    issue_text = resolve_issue_text(Path(root), issue_ref)
+                except IssueResolutionError as exc:
+                    await finish({"task_id": task_id, "final_state": TaskState.FAILED.value, "error": exc.code})
+                    return
+            if workspace is not None:
+                if self.runners.is_cancel_requested(task_id):
+                    await finish({"task_id": task_id, "final_state": "cancelled"})
+                    return
+                await stage("engine_started")
             try:
                 result = await runner.run_task(
                     task_id=task_id,
                     project_root=Path(root),
                     instruction=build_task_instruction(
-                        base_prompt=BASE_PROMPT,
+                        base_prompt=BASE_PROMPT + (
+                            "\nThe Agent already provisioned the requested isolated branch. "
+                            "Work in the supplied cwd. Do not create/switch branches, create worktrees, "
+                            "commit, push, or deploy; the Agent owns Git delivery."
+                            if workspace is not None else ""
+                        ),
                         operator_request=envelope.payload["instruction"],
                         issue_text=issue_text,
                     ),
@@ -717,6 +764,24 @@ class AgentService:
                     "no_changes": True,
                     "raw_events": [],
                 }
+            if workspace is not None:
+                await stage("engine_finished")
+                branch = await self._git_value(Path(root), "branch", "--show-current")
+                head = await self._git_value(Path(root), "rev-parse", "HEAD")
+                dirty = await self._git_dirty(Path(root))
+                lifecycle["changes_observed"] = dirty is True
+                if result.get("final_state") == TaskState.COMPLETED.value:
+                    if branch != workspace.branch_name or head != workspace.base_commit or dirty is None:
+                        result.update(final_state="failed", error="workspace_integrity_failed")
+                    elif not dirty:
+                        result.update(final_state="failed", error="implementation_no_changes", no_changes=True)
+                    elif result.get("return_code") != 0:
+                        result.update(final_state="failed", error="execution_failed")
+                    else:
+                        result["no_changes"] = False
+                        await stage("result_verified")
+                if result.get("final_state") != TaskState.COMPLETED.value:
+                    await stage("result_failed")
             # WK-20260830-chatgpt-entry-provider-and-delivery, slice of #51.
             # Runs OUTSIDE the provider's own sandbox, only after a successful
             # run, and only when the dispatch itself carried a `delivery`
@@ -737,8 +802,15 @@ class AgentService:
             # directly in `tests/unit/test_git_delivery.py`; there is no test
             # yet with a real socket on both ends (see `docs/security.md`,
             # "Lacunas assumidas para endurecimento").
-            delivery_payload = envelope.payload.get("delivery")
-            if delivery_payload and result.get("final_state") == TaskState.COMPLETED.value:
+            if workspace is not None and result.get("final_state") == TaskState.COMPLETED.value:
+                if not self.settings.allow_git_delivery:
+                    # MODIFY does not imply DELIVER. Retain uncommitted work.
+                    result["delivery"] = {"outcome": "skipped", "reason": "executor_delivery_disabled",
+                                          "branch": workspace.branch_name, "pushed": False}
+                    await stage("workspace_retained")
+                else:
+                    await stage("delivery_started")
+            if delivery_payload and result.get("final_state") == TaskState.COMPLETED.value and self.settings.allow_git_delivery:
                 delivery_outcome = await deliver_changes(
                     project_root=Path(root),
                     delivery=DeliveryRequest.model_validate(delivery_payload),
@@ -758,8 +830,23 @@ class AgentService:
                     # the live value at the moment it actually checks, not
                     # a snapshot taken before this call started.
                     is_cancelled=lambda: self.runners.is_cancel_requested(task_id),
+                    expected_base_commit=workspace.base_commit if workspace else None,
                 )
                 result["delivery"] = delivery_outcome.to_dict()
+                if workspace is not None:
+                    if (delivery_outcome.outcome not in ("committed_only", "committed_and_pushed")
+                            or (delivery.allow_push and not delivery_outcome.pushed)
+                            or (not delivery.allow_push and delivery_outcome.pushed)
+                            or await self._git_value(Path(root), "branch", "--show-current") != workspace.branch_name
+                            or await self._git_value(Path(root), "rev-parse", "HEAD") != delivery_outcome.commit
+                            or not delivery_outcome.commit
+                            or delivery_outcome.commit == workspace.base_commit
+                            or await self._git_dirty(Path(root)) is not False):
+                        result.update(final_state="failed", error="execution_delivery_failed")
+                        await stage("delivery_failed")
+                    else:
+                        lifecycle["result_commit"] = delivery_outcome.commit
+                        await stage("delivery_verified")
             if pin is not None:
                 # Recheck the isolated checkout after the provider exits as
                 # a second fail-closed guard against a sandbox regression.
@@ -770,7 +857,7 @@ class AgentService:
                               "error": "worker_source_verification_failed"}
                 else:
                     result["worker_source"] = pin
-            await websocket.send(self._envelope(AgentMessageType.TASK_RESULT, result).model_dump_json())
+            await finish(result)
         finally:
             try:
                 if pinned_checkout is not None:
@@ -813,6 +900,7 @@ class AgentService:
             return NodeAnnouncement(
                 agent_version=AGENT_VERSION,
                 worker_source_pin=True,
+                execution_lifecycle=True,
                 os=platform.system(),
                 arch=platform.machine(),
                 engines=await self.runners.probe_all(),

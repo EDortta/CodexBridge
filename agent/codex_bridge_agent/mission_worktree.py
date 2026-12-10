@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent.codex_bridge_agent.git_tools import run_git
+from shared.protocol import PUSHABLE_BRANCH_PATTERN
 
 _SAFE = re.compile(r"[^a-zA-Z0-9_-]+")
 
@@ -47,6 +48,7 @@ async def acquire_mission_worktree(
     attempt_number: int,
     *,
     base_branch: str,
+    requested_branch: str | None = None,
 ) -> MissionWorktree:
     """Create an isolated, deterministic worktree without touching operator files.
 
@@ -62,12 +64,38 @@ async def acquire_mission_worktree(
     if code != 0 or Path(top.strip()).resolve() != repository_root:
         raise MissionWorktreeError(f"workspace binding is not repository root: {err.strip()}")
 
-    code, base, err = await run_git(repository_root, "rev-parse", f"{base_branch}^{{commit}}")
-    if code != 0:
-        raise MissionWorktreeError(f"base branch cannot be resolved: {err.strip()}")
+    branch_name, leaf = names_for(mission_id, attempt_number)
+    if requested_branch is not None:
+        # Explicit workspaces are new branches, never existing operator refs.
+        if (not PUSHABLE_BRANCH_PATTERN.fullmatch(requested_branch)
+                or requested_branch == base_branch
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/_.-]{0,120}", base_branch)):
+            raise MissionWorktreeError("invalid mission branch")
+        for name in (base_branch, requested_branch):
+            code, _, _ = await run_git(repository_root, "check-ref-format", "--branch", name)
+            if code:
+                raise MissionWorktreeError("invalid mission branch")
+        branch_name = requested_branch
+        # A dedicated ref avoids racing another fetch's FETCH_HEAD and never
+        # rewrites the local development branch or the operator's checkout.
+        fetch_ref = f"refs/codexbridge/bases/{leaf}"
+        code, _, _ = await run_git(
+            repository_root, "fetch", "--no-tags", "--no-write-fetch-head",
+            "--refmap=", "origin", f"+refs/heads/{base_branch}:{fetch_ref}",
+            timeout_seconds=60,
+        )
+        if code:
+            raise MissionWorktreeError("base fetch failed")
+        try:
+            code, base, _ = await run_git(repository_root, "rev-parse", "--verify", f"{fetch_ref}^{{commit}}")
+        finally:
+            await run_git(repository_root, "update-ref", "-d", fetch_ref)
+    else:
+        code, base, _ = await run_git(repository_root, "rev-parse", "--verify", f"{base_branch}^{{commit}}")
+    if code != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", base.strip()):
+        raise MissionWorktreeError("base branch cannot be resolved")
     base_commit = base.strip()
 
-    branch_name, leaf = names_for(mission_id, attempt_number)
     worktree_path = (managed_root / leaf).resolve()
     if managed_root not in worktree_path.parents:
         raise MissionWorktreeError("derived worktree escaped managed root")
@@ -80,7 +108,7 @@ async def acquire_mission_worktree(
         path_line = next((x[9:] for x in block if x.startswith("worktree ")), None)
         branch_line = next((x[7:] for x in block if x.startswith("branch ")), None)
         if path_line and Path(path_line).resolve() == worktree_path:
-            if branch_line == f"refs/heads/{branch_name}":
+            if branch_line == f"refs/heads/{branch_name}" and requested_branch is None:
                 return MissionWorktree(mission_id, attempt_number, repository_root, worktree_path, base_branch, base_commit, branch_name)
             raise MissionWorktreeError("managed worktree path is owned by another branch")
         if branch_line == f"refs/heads/{branch_name}":
@@ -97,7 +125,8 @@ async def acquire_mission_worktree(
     worktree_path.parent.mkdir(parents=True, exist_ok=True)
     code, _, err = await run_git(
         repository_root,
-        "worktree", "add", "-b", branch_name, str(worktree_path), base_commit,
+        "-c", "core.hooksPath=/dev/null", "worktree", "add", "-b", branch_name, str(worktree_path), base_commit,
+        timeout_seconds=60,
     )
     if code != 0:
         raise MissionWorktreeError(f"git worktree add failed: {err.strip()}")

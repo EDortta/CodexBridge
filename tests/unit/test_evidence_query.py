@@ -102,3 +102,34 @@ async def test_hub_rejects_wrong_executor_and_unknown_correlation():
     assert not hub.accept_evidence_result("devel3", {
         "request_id": "request-1", "data": {"status": "forged", "items": []}
     })
+
+
+@pytest.mark.parametrize("ack", [True, False])
+def test_execution_lifecycle_publisher_ack_and_correlation(tmp_path, ack):
+    from agent.codex_bridge_agent.execution_evidence import publish_execution_evidence
+    publisher = tmp_path / "publisher.py"
+    publisher.write_text(
+        "import sys, json, pathlib\n"
+        "queue = pathlib.Path(__file__).with_suffix('.queue')\n"
+        "if sys.argv[1] == 'enqueue':\n"
+        "    queue.write_text(pathlib.Path(sys.argv[3]).read_text())\n"
+        "else:\n"
+        + ("    print('published=' + json.loads(queue.read_text())['relative_path'])\n"
+           if ack else "    print('published=some/other/manifest.json')\n")
+    )
+    settings = AgentSettings(evidence_state_root=str(tmp_path),
+                             execution_evidence_projects=["codexbridge"],
+                             execution_evidence_publisher=str(publisher))
+    lifecycle = {"events": ["workspace_verified", "result_verified"], "workspace_verified": True,
+                 "branch": "feature/test", "base_commit": "a" * 40, "changes_observed": True}
+    status, run_id = publish_execution_evidence(settings, "codexbridge", "task-1", "mission-1", lifecycle, "completed")
+    assert status == ("published" if ack else "queued")
+    result = list_evidence(state_root=tmp_path, project_id="codexbridge", feature="execution-lifecycle")
+    row = result["items"][0]
+    assert row["run_id"] == run_id
+    assert row["task_id"] == "task-1" and row["mission_id"] == "mission-1"
+    assert row["commit"] == "a" * 40
+    assert row["publication_status"] == status
+    assert row["verified_remote"] is False
+    assert str(tmp_path) not in json.dumps(result)
+    assert publish_execution_evidence(settings, "another", "task-1", None, lifecycle, "completed") == ("disabled", None)

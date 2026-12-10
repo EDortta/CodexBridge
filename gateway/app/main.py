@@ -1374,7 +1374,8 @@ async def agent_ws(
                         if hello_executor is not None:
                             await store.record_node_announcement(session, hello_executor, announcement)
                             hub.record_worker_pin(executor_id, websocket, announcement.worker_source_pin)
-                            if announcement.worker_source_pin:
+                            hub.record_execution_lifecycle(executor_id, websocket, announcement.execution_lifecycle)
+                            if announcement.worker_source_pin or announcement.execution_lifecycle:
                                 await hub.dispatch_available(executor_id)
                 elif envelope.type == AgentMessageType.DISCOVERY_REPORT:
                     # Issue #73 Stage 3. This branch calls exactly ONE store
@@ -1410,12 +1411,16 @@ async def agent_ws(
                 elif envelope.type == AgentMessageType.TASK_ACK:
                     await handle_task_ack(session, envelope)
                 elif envelope.type == AgentMessageType.TASK_LOG:
+                    log_task = await store.get_task(session, envelope.payload["task_id"])
+                    if log_task is None or log_task.executor_id != executor_id:
+                        continue
                     await store.append_log(
                         session,
                         envelope.payload["task_id"],
                         int(envelope.payload["offset"]),
                         envelope.payload["stream"],
                         sanitize_log_line(envelope.payload["line"]),
+                        lifecycle_event=envelope.payload.get("lifecycle_event"),
                     )
                 elif envelope.type == AgentMessageType.EVIDENCE_RESULT:
                     # Only the socket authenticated as executor_id can complete

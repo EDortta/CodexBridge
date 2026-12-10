@@ -31,6 +31,11 @@ class AgentSettings(BaseSettings):
     file_executor_inbox: str | None = None
     # Evidence root shared with scripts/run_file_ws_evidence.py; read-only.
     evidence_state_root: str = str(Path.home() / ".local/state")
+    # Managed linked worktrees are local executor state, never caller paths.
+    mission_worktree_root: str = str(Path.home() / ".local/state/codexbridge/mission-worktrees")
+    # Remote evidence publication is opt-in per project and independent of code push.
+    execution_evidence_publisher: str | None = None
+    execution_evidence_projects: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # WK-20260830-chatgpt-entry-provider-and-delivery. Opt-in, unset by
     # default: when set, a `project_id` not found in `allowed_projects_file`
     # is looked up as a real git repository somewhere under this root
@@ -177,7 +182,7 @@ class AgentSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="CODEX_BRIDGE_AGENT_", env_file=".env", extra="ignore")
 
-    @field_validator("discovery_roots", mode="before")
+    @field_validator("discovery_roots", "execution_evidence_projects", mode="before")
     @classmethod
     def _split_comma_separated(cls, value: object) -> object:
         """Accept `CODEX_BRIDGE_AGENT_DISCOVERY_ROOTS=/a,/b` from the environment.
