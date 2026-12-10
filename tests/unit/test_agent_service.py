@@ -550,17 +550,12 @@ async def test_handle_dispatch_forgets_the_task_only_after_the_result_is_sent(tm
 @pytest.mark.asyncio
 async def test_handle_dispatch_runs_delivery_when_the_payload_carries_one(tmp_path: Path, monkeypatch) -> None:
     from agent.codex_bridge_agent import service as service_module
-    from agent.codex_bridge_agent.git_delivery import DeliveryOutcome
-
-    fake_outcome = DeliveryOutcome(
-        attempted=True, outcome="committed_and_pushed", branch="feature/uc-1",
-        commit="deadbeef", pushed=True, remote_sha="deadbeef",
-    )
+    real_delivery = service_module.deliver_changes
     calls: list[dict] = []
 
     async def fake_deliver_changes(**kwargs):
         calls.append(kwargs)
-        return fake_outcome
+        return await real_delivery(**kwargs)
 
     monkeypatch.setattr(service_module, "deliver_changes", fake_deliver_changes)
 
@@ -568,8 +563,9 @@ async def test_handle_dispatch_runs_delivery_when_the_payload_carries_one(tmp_pa
     issue_dir.mkdir(parents=True)
     (issue_dir / "057-resolve-something.md").write_text("issue 57 body", encoding="utf-8")
 
-    service = AgentService(AgentSettings())
-    service.runners._runners["codex"] = _RecordingRunner([])
+    _init_delivery_repo(tmp_path)
+    service = AgentService(AgentSettings(allow_git_delivery=True, mission_worktree_root=str(tmp_path.parent / "managed")))
+    service.runners._runners["codex"] = _WritingRunner()
     service.projects = {
         "codexbridge": ProjectRegistration(project_id="codexbridge", name="CodexBridge", path=str(tmp_path))
     }
@@ -587,6 +583,7 @@ async def test_handle_dispatch_runs_delivery_when_the_payload_carries_one(tmp_pa
             "timeout_seconds": 60,
             "issue_ref": "57",
             "delivery": {"branch": "feature/uc-1", "allow_push": True},
+            "policy_level": "sensitive", "sensitive_approval_granted": True,
         },
     )
 
@@ -597,7 +594,7 @@ async def test_handle_dispatch_runs_delivery_when_the_payload_carries_one(tmp_pa
     assert calls[0]["engine"] == "codex"
     result = AgentEnvelope.model_validate_json(websocket.messages[-1])
     assert result.payload["delivery"]["outcome"] == "committed_and_pushed"
-    assert result.payload["delivery"]["commit"] == "deadbeef"
+    assert result.payload["delivery"]["commit"] == result.payload["execution_lifecycle"]["result_commit"]
 
 
 @pytest.mark.asyncio
@@ -641,7 +638,8 @@ async def test_handle_dispatch_never_runs_delivery_after_a_failed_task(tmp_path:
 
     monkeypatch.setattr(service_module, "deliver_changes", fake_deliver_changes)
 
-    service = AgentService(AgentSettings())
+    _init_delivery_repo(tmp_path)
+    service = AgentService(AgentSettings(allow_git_delivery=True, mission_worktree_root=str(tmp_path.parent / "managed")))
     service.runners._runners["codex"] = FailingRunner()
     service.projects = {
         "codexbridge": ProjectRegistration(project_id="codexbridge", name="CodexBridge", path=str(tmp_path))
@@ -658,6 +656,7 @@ async def test_handle_dispatch_never_runs_delivery_after_a_failed_task(tmp_path:
             "mode": "implement",
             "timeout_seconds": 60,
             "delivery": {"branch": "feature/uc-1", "allow_push": True},
+            "policy_level": "sensitive", "sensitive_approval_granted": True,
         },
     )
 
@@ -715,7 +714,13 @@ def _init_delivery_repo(root: Path) -> None:
     run(["git", "init", "-q", "-b", "development"])
     (root / "README.md").write_text("initial\n", encoding="utf-8")
     run(["git", "add", "README.md"])
+    if (root / "docs").exists():
+        run(["git", "add", "docs"])
     run(["git", "commit", "-q", "-m", "initial commit"])
+    remote = root.parent / (root.name + "-origin.git")
+    run(["git", "init", "--bare", str(remote)])
+    run(["git", "remote", "add", "origin", str(remote)])
+    run(["git", "push", "origin", "development"])
 
 
 @pytest.mark.asyncio
@@ -732,8 +737,13 @@ async def test_a_task_cancel_arriving_during_delivery_refuses_the_commit(tmp_pat
     """
     _init_delivery_repo(tmp_path)
 
-    service = AgentService(AgentSettings(allow_git_delivery=True))
-    service.runners._runners["codex"] = _WritingRunner()
+    service = AgentService(AgentSettings(allow_git_delivery=True, mission_worktree_root=str(tmp_path.parent / "managed")))
+    class CancelDuringRunner(_WritingRunner):
+        async def run_task(self, **kwargs):
+            result = await super().run_task(**kwargs)
+            service.runners.mark_cancel_requested(kwargs["task_id"])
+            return result
+    service.runners._runners["codex"] = CancelDuringRunner()
     service.projects = {
         "codexbridge": ProjectRegistration(project_id="codexbridge", name="CodexBridge", path=str(tmp_path))
     }
@@ -741,7 +751,7 @@ async def test_a_task_cancel_arriving_during_delivery_refuses_the_commit(tmp_pat
     # rather than through the socket loop -- see that branch's own comment
     # for why it is unconditional and independent of `runners.cancel()`'s
     # own return value.
-    service.runners.mark_cancel_requested("task-cancel-mid-delivery")
+
 
     websocket = DummyWebSocket()
     envelope = AgentEnvelope(
@@ -762,7 +772,7 @@ async def test_a_task_cancel_arriving_during_delivery_refuses_the_commit(tmp_pat
     await service._handle_dispatch(websocket, envelope)
 
     result = AgentEnvelope.model_validate_json(websocket.messages[-1])
-    assert result.payload["final_state"] == "completed"
+    assert result.payload["final_state"] == "failed"
     delivery = result.payload["delivery"]
     assert delivery["outcome"] == "refused"
     assert delivery["reason"] == "cancelled_before_commit"
@@ -788,7 +798,7 @@ async def test_a_task_cancel_before_dispatch_does_not_prevent_a_later_unrelated_
     """
     _init_delivery_repo(tmp_path)
 
-    service = AgentService(AgentSettings(allow_git_delivery=True))
+    service = AgentService(AgentSettings(allow_git_delivery=True, mission_worktree_root=str(tmp_path.parent / "managed")))
     service.runners._runners["codex"] = _WritingRunner()
     service.projects = {
         "codexbridge": ProjectRegistration(project_id="codexbridge", name="CodexBridge", path=str(tmp_path))
@@ -1463,3 +1473,74 @@ async def test_sensitive_dispatch_requires_exact_gateway_approval(
     assert result.payload["final_state"] == "failed"
     # The approved case reaches the mocked runner; all others fail earlier.
     assert result.payload["error"] == expected_error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["success", "no_changes", "existing_branch", "fetch_failed"])
+async def test_explicit_branch_execution_lifecycle(tmp_path: Path, case: str) -> None:
+    root = tmp_path / "active"
+    root.mkdir()
+    _init_delivery_repo(root)
+    def git(*args, cwd=root):
+        return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+    original = git("rev-parse", "HEAD")
+    # Advance the remote without advancing the active checkout.
+    upstream = tmp_path / "upstream"
+    git("clone", "-b", "development", git("remote", "get-url", "origin"), str(upstream))
+    (upstream / "remote.txt").write_text("fresh base")
+    git("add", "remote.txt", cwd=upstream)
+    git("-c", "user.name=test", "-c", "user.email=test@example.invalid",
+        "commit", "-m", "remote advance", cwd=upstream)
+    git("push", "origin", "development", cwd=upstream)
+    fresh = git("rev-parse", "HEAD", cwd=upstream)
+    git("switch", "-c", "active-agent")
+    (root / "operator.txt").write_text("preserve")
+    if case == "existing_branch":
+        git("branch", "feature/control-navigation")
+    if case == "fetch_failed":
+        git("remote", "set-url", "origin", str(tmp_path / "missing"))
+
+    calls = []
+    class Runner(_WritingRunner):
+        async def run_task(self, *, task_id, project_root, **kwargs):
+            calls.append(project_root)
+            assert project_root != root
+            assert git("branch", "--show-current", cwd=project_root) == "feature/control-navigation"
+            assert git("rev-parse", "HEAD", cwd=project_root) == fresh
+            assert (project_root / "remote.txt").exists()
+            assert not (project_root / "operator.txt").exists()
+            if case == "no_changes":
+                return {"task_id": task_id, "final_state": "completed", "return_code": 0, "no_changes": True}
+            return await super().run_task(task_id=task_id, project_root=project_root, **kwargs)
+
+    service = AgentService(AgentSettings(mission_worktree_root=str(tmp_path / "managed"),
+                                        allow_git_delivery=True))
+    service.runners._runners["codex"] = Runner()
+    service.projects = {"codexbridge": ProjectRegistration(project_id="codexbridge", name="CodexBridge", path=str(root))}
+    envelope = _dispatch_envelope(task_id="task-lifecycle", mode="implement")
+    envelope.payload["delivery"] = {"branch": "feature/control-navigation", "base_branch": "development", "allow_push": False}
+    socket = DummyWebSocket()
+    await service._handle_dispatch(socket, envelope)
+    result = AgentEnvelope.model_validate_json(socket.messages[-1]).payload
+    assert git("branch", "--show-current") == "active-agent"
+    assert git("rev-parse", "HEAD") == original
+    assert git("rev-parse", "development") == original
+    assert (root / "operator.txt").read_text() == "preserve"
+    proof = result["execution_lifecycle"]
+    if case in ("existing_branch", "fetch_failed"):
+        assert calls == []
+        assert result["error"] == "workspace_provisioning_failed"
+        assert proof["workspace_verified"] is False
+    elif case == "no_changes":
+        assert result["error"] == "implementation_no_changes"
+        assert proof["changes_observed"] is False
+    else:
+        assert result["final_state"] == "completed"
+        assert proof["base_commit"] == fresh
+        assert proof["events"] == ["workspace_provisioning", "workspace_verified", "engine_started",
+                                   "engine_finished", "result_verified", "delivery_started",
+                                   "delivery_verified", "execution_finished"]
+        assert result["delivery"]["pushed"] is False
+        assert git("ls-remote", "origin", "refs/heads/feature/control-navigation") == ""
+    assert (result["final_state"] == "completed") == (case == "success")

@@ -720,6 +720,10 @@ def _timeline_summary(event_type: str, payload: dict) -> str:
         decision = payload.get("decision") or "unknown"
         reason = redact(payload.get("reason")) if payload.get("reason") else None
         return f"Approval decision: {decision}." + (f" {reason}" if reason else "")
+    if event_type == "task.execution_lifecycle":
+        from shared.protocol import EXECUTION_LIFECYCLE_STAGES
+        stage = payload.get("stage")
+        return f"Execution: {stage}." if isinstance(stage, str) and stage in EXECUTION_LIFECYCLE_STAGES else "Execution event recorded."
     if event_type == "task.result":
         return "Execution finished."
     if event_type == "task.stopped_by_actor":

@@ -97,7 +97,10 @@ async def test_dispatch_forwards_engine_issue_ref_and_delivery_when_requested(fa
         )
 
     hub = AgentHub(factory)
-    await hub.register("E1", DummyWebSocket())
+    socket = DummyWebSocket()
+    await hub.register("E1", socket)
+    assert await hub.dispatch_next("E1") is None  # old agent must not touch active checkout
+    hub.record_execution_lifecycle("E1", socket, True)
     payload = await hub.dispatch_next("E1")
 
     assert payload["engine"] == "claude"

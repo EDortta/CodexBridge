@@ -69,6 +69,12 @@ def list_evidence(*, state_root: Path, project_id: str, feature: str,
                     row[field] = safe
             elif field == "commit" and isinstance(val, str) and SHA.fullmatch(val):
                 row[field] = val
+        if feature == "execution-lifecycle":
+            for key in ("task_id", "mission_id"):
+                value = manifest.get(key)
+                if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+                    row[key] = value
+            row["run_id"] = directory.name
         checks = manifest.get("checks")
         if isinstance(checks, dict):
             kept = {}

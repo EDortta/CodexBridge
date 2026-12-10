@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import statistics
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
@@ -91,6 +92,7 @@ from gateway.app.services.mission_types import (
 )
 from shared.policy import evaluate_task_policy, forge_operation_policy_level
 from shared.protocol import (
+    EXECUTION_LIFECYCLE_STAGES,
     AgentEngine,
     ApprovalDecision,
     BindingState,
@@ -2151,7 +2153,8 @@ async def update_task_state(session: AsyncSession, task_id: str, state: TaskStat
     return task
 
 
-async def append_log(session: AsyncSession, task_id: str, offset: int, stream: str, line: str) -> None:
+async def append_log(session: AsyncSession, task_id: str, offset: int, stream: str, line: str,
+                     *, lifecycle_event: str | None = None) -> None:
     session.add(
         TaskLogModel(
             task_id=task_id,
@@ -2161,6 +2164,11 @@ async def append_log(session: AsyncSession, task_id: str, offset: int, stream: s
             created_at=datetime.now(timezone.utc),
         )
     )
+    if isinstance(lifecycle_event, str) and lifecycle_event in EXECUTION_LIFECYCLE_STAGES:
+        task = await session.get(TaskModel, task_id)
+        if task and task.mission_id and task.delivery_json and task.mode in ("edit", "implement"):
+            await _record_mission_event(session, task.mission_id, "task.execution_lifecycle",
+                                        task_id=task_id, payload={"stage": lifecycle_event})
     await session.commit()
 
 
@@ -2583,6 +2591,34 @@ async def store_result(session: AsyncSession, task_id: str, result: dict, final_
         if final_state == TaskState.COMPLETED and result.get("worker_source") != expected:
             final_state = TaskState.FAILED
             result = {"final_state": "failed", "error": "worker_source_verification_failed"}
+    if (final_state == TaskState.COMPLETED and task.delivery_json
+            and task.mode in (TaskMode.EDIT.value, TaskMode.IMPLEMENT.value)):
+        requested = DeliveryRequest.model_validate_json(task.delivery_json)
+        proof = result.get("execution_lifecycle")
+        outcome = result.get("delivery")
+        if (not isinstance(proof, dict) or proof.get("workspace_verified") is not True
+                or proof.get("branch") != requested.branch
+                or proof.get("base_branch") != requested.base_branch
+                or not isinstance(proof.get("base_commit"), str)
+                or not re.fullmatch(r"[0-9a-f]{40,64}", proof["base_commit"])
+                or proof.get("changes_observed") is not True
+                or result.get("return_code") != 0
+                or result.get("no_changes") is not False
+                or not isinstance(outcome, dict)
+                or outcome.get("branch") != requested.branch
+                or outcome.get("pushed") is not requested.allow_push
+                or (requested.allow_push and outcome.get("outcome") != "committed_and_pushed")
+                or (not requested.allow_push and outcome.get("outcome") not in ("committed_only", "skipped"))
+                or (outcome.get("outcome") == "skipped"
+                    and outcome.get("reason") != "executor_delivery_disabled")
+                or (outcome.get("outcome") != "skipped"
+                    and (not isinstance(proof.get("result_commit"), str)
+                         or not re.fullmatch(r"[0-9a-f]{40,64}", proof["result_commit"])
+                         or proof["result_commit"] != outcome.get("commit")
+                         or proof["result_commit"] == proof["base_commit"]))
+                or (requested.allow_push and outcome.get("remote_sha") != proof.get("result_commit"))):
+            final_state = TaskState.FAILED
+            result = {**result, "final_state": "failed", "error": "execution_lifecycle_unverified"}
     task.result_json = json.dumps(result, ensure_ascii=True)
     # Preserve a categorical reason even for pre-runner refusals that emitted
     # neither subprocess logs nor a return_code. Never persist raw error text

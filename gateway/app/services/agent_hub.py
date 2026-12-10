@@ -39,6 +39,7 @@ class AgentConnection:
     websocket: WebSocket
     connected_at: datetime
     worker_source_pin: bool = False
+    execution_lifecycle: bool = False
 
 
 class AgentHub:
@@ -68,6 +69,11 @@ class AgentHub:
         connection = self.connections.get(executor_id)
         if connection is not None and connection.websocket is websocket:
             connection.worker_source_pin = supported
+
+    def record_execution_lifecycle(self, executor_id: str, websocket, supported: bool) -> None:
+        connection = self.connections.get(executor_id)
+        if connection is not None and connection.websocket is websocket:
+            connection.execution_lifecycle = supported
 
     async def register(self, executor_id: str, websocket: WebSocket) -> None:
         async with self._lock:
@@ -189,6 +195,10 @@ class AgentHub:
         connection = self.connections[executor_id]
         if envelope.payload.get("worker_source") and not connection.worker_source_pin:
             raise RuntimeError("connected agent does not support Worker source pinning")
+        if (envelope.type == AgentMessageType.TASK_DISPATCH and envelope.payload.get("delivery")
+                and envelope.payload.get("mode") in ("edit", "implement")
+                and not connection.execution_lifecycle):
+            raise RuntimeError("connected agent does not support isolated execution lifecycle")
         await connection.websocket.send_json(envelope.model_dump(mode="json"))
 
     async def query_evidence(self, executor_id: str, project_id: str,
@@ -246,6 +256,9 @@ class AgentHub:
                 return None
             task = await store.next_dispatchable_task(session, executor_id)
             if task is None:
+                return None
+            if (task.delivery_json and task.mode in ("edit", "implement")
+                    and not self.connections[executor_id].execution_lifecycle):
                 return None
             correlation = (await session.execute(select(WorkerMissionCorrelationModel).where(
                 WorkerMissionCorrelationModel.task_id == task.id
@@ -305,6 +318,7 @@ class AgentHub:
                 payload["worker_source"] = pin
             if task.delivery_json:
                 payload["delivery"] = json.loads(task.delivery_json)
+                payload["mission_id"] = task.mission_id
             # WK-20260902-forge-binding, issue #79/#80 (PR B4). `gh:N` was
             # refused unconditionally before this PR
             # (`agent.codex_bridge_agent.instructions.resolve_issue_text`).

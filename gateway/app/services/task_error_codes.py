@@ -18,6 +18,11 @@ _EXACT_CODES = frozenset({
     "execution_failed",
     "worker_source_verification_failed",
     "invalid_worker_source_scope",
+    "workspace_provisioning_failed",
+    "workspace_integrity_failed",
+    "implementation_no_changes",
+    "execution_delivery_failed",
+    "execution_lifecycle_unverified",
     "worker_dispatch_authorization_denied",
 })
 _CAPABILITY_CODE = re.compile(r"capability_not_configured:(analyze|review|test|edit|implement)\Z")

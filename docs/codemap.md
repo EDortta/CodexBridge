@@ -37,6 +37,7 @@ agent/
     __main__.py
     codex_runner.py  — "Re-export shim."
     config.py
+    execution_evidence.py  — "Sanitized lifecycle evidence through the operator publisher."
     forge/
       __init__.py  — "The executor's forge module -- where a `FORGE_OPERATION` actually talks to"
       base.py  — "The forge-neutral surface any provider module in this package exposes."
@@ -4010,3 +4011,7 @@ Worker admission, concurrent replay, Agent pin and MCP result integration tests.
 
 Operator-gated acceptance: publish an immutable Git request, observe twice using
 the Worker transport, consult MCP terminal result, and publish sanitized evidence.
+
+### `agent/codex_bridge_agent/execution_evidence.py`
+
+- `publish_execution_evidence(settings, project_id, task_id, mission_id, lifecycle, state)` — opt-in sanitized publisher integration.

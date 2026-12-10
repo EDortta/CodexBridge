@@ -25,6 +25,7 @@ from gateway.app.core.users import AuthenticatedPrincipal
 from gateway.app.version import APP_VERSION
 from shared.security import redact_sensitive_text
 from shared.protocol import (
+    EXECUTION_LIFECYCLE_STAGES,
     AgentEngine,
     AgentEnvelope,
     AgentMessageType,
@@ -92,6 +93,30 @@ def _safe_task_result_projection(raw: object) -> dict:
                 for item in value
                 if isinstance(item, str)
             ]
+    lifecycle = raw.get("execution_lifecycle")
+    if isinstance(lifecycle, dict):
+        safe = {}
+        for key in ("workspace_verified", "changes_observed"):
+            if type(lifecycle.get(key)) is bool:
+                safe[key] = lifecycle[key]
+        for key in ("branch", "base_branch"):
+            value = lifecycle.get(key)
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/_.-]{0,120}", value):
+                safe[key] = value
+        for key in ("base_commit", "result_commit"):
+            commit = lifecycle.get(key)
+            if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40,64}", commit):
+                safe[key] = commit
+        run_id = lifecycle.get("evidence_run_id")
+        if isinstance(run_id, str) and re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", run_id):
+            safe["evidence_run_id"] = run_id
+        events = lifecycle.get("events")
+        if isinstance(events, list):
+            safe["events"] = [e for e in events[:20] if isinstance(e, str) and e in EXECUTION_LIFECYCLE_STAGES]
+        status = lifecycle.get("publication_status")
+        if status in ("disabled", "unavailable", "queued", "published", "enqueue_failed", "publisher_error"):
+            safe["publication_status"] = status
+        projected["execution_lifecycle"] = safe
     receipt = raw.get("file_receipt")
     if isinstance(receipt, dict):
         # Expose evidence metadata, never command output or executable paths.
