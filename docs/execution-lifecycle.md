@@ -81,3 +81,44 @@ Operational acceptance after an authorized release: repeat the original
 Ouroboros request using a fresh feature branch, no push; inspect Gateway and
 Agent logs, MCP result, worktree and base SHA, and independently retrieve the
 published manifest if enabled. Re-run Git Worker analyze acceptance as regression.
+
+## Deploy by release ref (operator on devel3)
+
+The single interface `scripts/codexbridge-deploy` uses the existing detached
+Gateway and Agent release workers. No PR-specific profile is needed. It
+selects an origin branch (fresh fetch) or exact local 40-character commit;
+neither changes the active service worktree's branch. The first run requires
+the last **verified deployed source commit** for each component, not the local
+Agent release commit. Subsequent runs infer the base from the latest successful,
+published unified receipt. The example below uses the known PR167 release:
+
+```bash
+cd /home/esteban/Sync/Projects/AI/CodexBridge
+git switch development
+git pull --ff-only origin development
+BASE=d1d671184477b6bf7dfdb5820e9bf0c154fab55b
+./scripts/codexbridge-deploy --target gateway --ref development --from-ref "$BASE"
+./scripts/codexbridge-deploy --target agent --node devel3 --ref development --from-ref "$BASE"
+```
+
+Both commands default to check-only. Review the printed pinned `RELEASE_REF`
+and use that SHA in place of `development` with `--apply` for an independently
+authorized release (Gateway before Agent). Require `DEPLOY_STATE=success`
+and `EVIDENCE=published` before proceeding; `already_current` means no
+changes, no restart, and no new receipt. Resume interrupted jobs by ID:
+`./scripts/codexbridge-deploy --target gateway --resume <DEPLOY_ID>` or
+`./scripts/codexbridge-deploy --target agent --node devel3 --resume <DEPLOY_ID>`.
+Use `--status` instead of `--resume` for read-only receipt inspection.
+Reconcile outstanding jobs before a new apply. Service readiness is not proof
+of Agent WebSocket connection or mission execution.
+
+This interface is deliberately limited to Python-only forward releases on the
+already authorized frida/devel3 installations, including new modules in
+existing directories. Deletions, new directories, dependency, schema or deploy
+configuration changes, divergent histories, dirty worktrees, and unrecognized
+local module differences block rather than silently overwriting. Preserve the
+active Agent branch and its previous commits; approval applies to deploying
+the selected code, not changing the systemd/Codex configuration. Existing
+non-runtime files and local service configuration are not deployed. A different
+mission branch is requested through MCP `base_branch` and `branch`, not the
+deploy command.

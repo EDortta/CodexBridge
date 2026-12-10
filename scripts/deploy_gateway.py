@@ -140,15 +140,16 @@ def preflight() -> tuple[dict, str, str]:
     return manifest, branch, commit
 
 
-def stage(job: dict) -> None:
+def stage(job: dict, release: dict | None = None) -> None:
     location = remote_dir(job["id"])
     directory = JOBS / job["id"]
     directory.mkdir(parents=True, mode=0o700)
-    manifest = read_manifest()
+    manifest = release if release is not None else read_manifest()
     local_manifest = directory / "manifest.json"
     local_manifest.write_text(json.dumps({
-        "schema": 1, "target": "frida", "profile": "code-only",
+        "schema": 1, "target": "frida", "profile": manifest["profile"],
         "commit": job["commit"], "files": manifest["files"],
+        **({"runtime_sha256": manifest["runtime_sha256"]} if release is not None else {}),
     }, sort_keys=True))
     with tempfile.TemporaryDirectory(prefix="gw-bundle-") as scratch:
         root = Path(scratch)
@@ -157,7 +158,13 @@ def stage(job: dict) -> None:
         for item in manifest["files"]:
             dest = root / item["path"]
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / item["path"], dest)
+            if release is None:
+                shutil.copy2(ROOT / item["path"], dest)
+            else:
+                raw = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{job['commit']}:{item['path']}"])
+                if sha(raw) != item["target_sha256"]:
+                    raise ValueError("source_sha_mismatch")
+                dest.write_bytes(raw)
         check = ssh("mkdir -p ~/" + location + " && chmod 700 ~/" + location)
         if check.returncode != 0:
             raise RuntimeError("stage_ssh_failure")
@@ -285,14 +292,14 @@ def reconcile(job: dict) -> int:
     return 0 if job["state"] == "success" and published else 1
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, *, release: tuple[dict, str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--check", action="store_true")
     group.add_argument("--apply", action="store_true")
     group.add_argument("--status", metavar="DEPLOY_ID")
     group.add_argument("--resume", metavar="DEPLOY_ID")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         if args.status or args.resume:
             job = load(args.status or args.resume)
@@ -311,7 +318,7 @@ def main() -> int:
                 save(job)
                 return 0 if ok and job["state"] == "success" else 1
             return reconcile(job)
-        manifest, branch, commit = preflight()
+        manifest, branch, commit = release if release is not None else preflight()
         if not args.apply:
             print("PREFLIGHT=OK")
             print("MODE=CHECK_ONLY")
@@ -323,12 +330,12 @@ def main() -> int:
             "id": ident, "state": "preparing", "branch": branch, "commit": commit,
             "files": [entry["path"] for entry in manifest["files"]],
             "release_hashes": [dict(entry) for entry in manifest["files"]],
-            "evidence": "pending",
+            "evidence": "pending", "release_profile": manifest["profile"],
         }
         save(job)
         print("DEPLOY_ID=" + ident, flush=True)
         try:
-            stage(job)
+            stage(job, manifest) if release is not None else stage(job)
             job["state"] = "staged"
             save(job)
             start_detached(job)

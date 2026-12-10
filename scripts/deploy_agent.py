@@ -80,10 +80,7 @@ def source_bytes(commit: str, name: str) -> bytes:
     return r.stdout
 
 
-def preflight(profile: str = "agent-pr145") -> dict:
-    if profile not in FILES_BY_PROFILE:
-        raise RuntimeError("invalid_release_profile")
-    files = FILES_BY_PROFILE[profile]
+def active_preflight() -> Path:
     if service_property("ActiveState") != "active":
         raise RuntimeError("agent_inactive")
     pid = service_property("MainPID")
@@ -105,6 +102,14 @@ def preflight(profile: str = "agent-pr145") -> dict:
     if (cfg.get("branch") != BRANCH or
             Path(cfg.get("root", "")).resolve(strict=True) != cwd):
         raise RuntimeError("operator_config_mismatch")
+    return cwd
+
+
+def preflight(profile: str = "agent-pr145") -> dict:
+    if profile not in FILES_BY_PROFILE:
+        raise RuntimeError("invalid_release_profile")
+    files = FILES_BY_PROFILE[profile]
+    cwd = active_preflight()
     source_commit = git(ROOT, "rev-parse", "HEAD")
     if git(ROOT, "status", "--porcelain", "--", "agent", "scripts/deploy_agent.py",
            "scripts/agent_release_worker.py"):
@@ -273,7 +278,7 @@ def reconcile(job: dict) -> int:
     return 0 if job["state"] == "success" and confirmed else 1
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, release: dict | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--check", action="store_true")
@@ -298,13 +303,13 @@ def main(argv: list[str] | None = None) -> int:
             return reconcile(job)
         # Preserve the original no-argument preflight contract for PR145
         # verification tooling; only the new profile supplies a selector.
-        manifest = preflight() if args.profile == "agent-pr145" else preflight(args.profile)
+        manifest = release if release is not None else (preflight() if args.profile == "agent-pr145" else preflight(args.profile))
         files = manifest.get("files", list(FILES_BY_PROFILE[args.profile]))
         if not args.apply:
             print("PREFLIGHT=OK")
             print("SOURCE_COMMIT=" + manifest["source_commit"])
             print("BASELINE_COMMIT=" + manifest["baseline_commit"])
-            print("PROFILE=" + args.profile)
+            print("PROFILE=" + manifest.get("profile", args.profile))
             print("FILES=" + str(len(files)))
             print("MODE=CHECK_ONLY")
             return 0
@@ -312,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         job = {"id": job_id, "state": "preparing", "evidence": "pending",
                "source_commit": manifest["source_commit"],
                "baseline_commit": manifest["baseline_commit"],
+               "release_profile": manifest.get("profile", args.profile),
                "hashes": [
                    {"path": name, "before": manifest["baseline_sha256"][name],
                     "after": manifest["desired_sha256"][name]} for name in files
