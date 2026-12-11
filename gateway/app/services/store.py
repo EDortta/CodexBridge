@@ -32,6 +32,7 @@ from gateway.app.models.entities import (
     NodeInviteModel,
     NodeModel,
     OAuthAccessTokenModel,
+    ControlSessionModel,
     OAuthAuthorizationCodeModel,
     OAuthRefreshTokenModel,
     ProjectAuthorizationModel,
@@ -2833,6 +2834,41 @@ async def get_oauth_access_token(session: AsyncSession, token: str) -> OAuthAcce
     if _as_utc(item.expires_at) <= datetime.now(timezone.utc):
         return None
     return item
+
+
+async def create_control_session(
+    session: AsyncSession, *, token: str, user_id: str, created_at: datetime,
+    expires_at: datetime,
+) -> None:
+    """Persist only the hash of a Control cookie token."""
+    session.add(ControlSessionModel(
+        token_hash=hash_token(token), user_id=user_id, created_at=created_at,
+        last_seen_at=created_at, expires_at=expires_at,
+    ))
+    await session.commit()
+
+
+async def get_control_session(
+    session: AsyncSession, token: str, *, now: datetime, idle_deadline: datetime,
+) -> ControlSessionModel | None:
+    """Resolve a live Control session without touching PBKDF2."""
+    item = await session.get(ControlSessionModel, hash_token(token))
+    if item is None or item.revoked_at is not None:
+        return None
+    if _as_utc(item.expires_at) <= now or _as_utc(item.last_seen_at) <= idle_deadline:
+        return None
+    item.last_seen_at = now
+    await session.commit()
+    return item
+
+
+async def revoke_control_session(session: AsyncSession, token: str, *, now: datetime) -> bool:
+    item = await session.get(ControlSessionModel, hash_token(token))
+    if item is None or item.revoked_at is not None:
+        return False
+    item.revoked_at = now
+    await session.commit()
+    return True
 
 
 # Why a refresh token was refused. Only `reused` reaches the caller as anything

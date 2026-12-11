@@ -45,7 +45,11 @@ mistake this module is written to avoid:
   module would have to keep in sync by hand. A write never touches `store.py`
   directly from here.
 
-## Authentication: HTTP Basic, re-verified per request
+## Authentication: opaque Control session (replaces the historical Basic design)
+
+The active implementation below uses the login form and the isolated
+`control_sessions` store. The old Basic rationale is retained in this
+docstring only as historical context; Basic is not parsed by this module.
 
 `current_principal` (`gateway/app/api/auth.py`) reads `Authorization: Bearer
 <token>` — and a plain browser navigation (typing the URL, clicking a link)
@@ -141,13 +145,14 @@ and save the minted `machine_token` locally.
 
 from __future__ import annotations
 
-import base64
-import binascii
 import html
+import hmac
 import json
+import secrets
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.app.api import pagination, permissions
@@ -162,7 +167,7 @@ from gateway.app.api.routes.decisions import _decision_public_id
 from gateway.app.api import concurrency
 from gateway.app.core.config import settings
 from gateway.app.core.oauth import expires_in, generate_access_token
-from gateway.app.core.users import AuthenticatedPrincipal, authenticate_async
+from gateway.app.core.users import AuthenticatedPrincipal, authenticate_async, lookup_user
 from gateway.app.api.auth import visible_projects
 from gateway.app.db.session import get_session
 from gateway.app.services import store
@@ -174,9 +179,10 @@ router = APIRouter(prefix="/control")
 # The client label recorded on a token this module mints — mirrors `routes/
 # auth.py`'s `MOBILE_CLIENT_ID`. Fixed, never taken from the request, for the
 # same reason: this is a first-party surface, and a caller-supplied label
-# would let a forged Basic credential (already rejected before this point,
-# but defence in depth costs nothing here) mislabel its own audit trail.
+# would let a forged caller mislabel its own audit trail.
 CONTROL_CLIENT_ID = "codexbridge-control"
+CONTROL_SESSION_COOKIE = "codexbridge_control"
+CONTROL_CSRF_COOKIE = "codexbridge_control_csrf"
 
 # Rows per HTML page of discovered candidates. Smaller than `pagination.
 # DEFAULT_LIMIT` (50) on purpose -- an operator reading a table, not a client
@@ -190,49 +196,60 @@ CANDIDATES_PAGE_SIZE = 20
 # ---------------------------------------------------------------------------
 
 
-def _basic_challenge(message: str = "Sign in with a CodexBridge account.") -> HTTPException:
-    return HTTPException(
-        status_code=401,
-        detail=message,
-        headers={"WWW-Authenticate": 'Basic realm="codexbridge-control"'},
+def _csrf_origin_is_same_origin(request: Request) -> bool:
+    """Accept the browser origin/referer understood by the configured proxy."""
+    expected = settings.public_base_url.rstrip("/")
+    origin = request.headers.get("origin")
+    if origin:
+        return origin.rstrip("/") == expected
+    referer = request.headers.get("referer")
+    if referer:
+        return referer.startswith(expected + "/") or referer == expected
+    return False
+
+
+def _require_csrf(request: Request, supplied: str | None) -> None:
+    cookie = request.cookies.get(CONTROL_CSRF_COOKIE)
+    if not cookie or not supplied or not hmac.compare_digest(cookie, supplied):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token.")
+    if not _csrf_origin_is_same_origin(request):
+        raise HTTPException(status_code=403, detail="Invalid request origin.")
+
+
+def _set_csrf_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        CONTROL_CSRF_COOKIE, token, secure=True, httponly=False,
+        samesite="lax", path="/control", max_age=900,
     )
 
 
-def _parse_basic_credentials(request: Request) -> tuple[str, str] | None:
-    """`(username, password)` from a well-formed `Authorization: Basic` header, else None.
-
-    Never raises: a malformed header is indistinguishable from an absent one
-    to the caller of this function, which always turns None into the same
-    `401` challenge `_control_principal` raises for "no credential at all".
-    """
-    header = request.headers.get("Authorization")
-    if not header or not header.startswith("Basic "):
-        return None
-    try:
-        decoded = base64.b64decode(header.removeprefix("Basic ").strip(), validate=True).decode("utf-8")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
-        return None
-    if ":" not in decoded:
-        return None
-    username, _, password = decoded.partition(":")
-    return username, password
+def _set_session_cookie(response: Response, token: str, ttl: int) -> None:
+    response.set_cookie(
+        CONTROL_SESSION_COOKIE, token, secure=True, httponly=True,
+        samesite="lax", path="/control", max_age=ttl,
+    )
 
 
-async def _control_principal(request: Request, action: Action) -> AuthenticatedPrincipal:
+async def _control_principal(
+    request: Request, action: Action, session: AsyncSession,
+) -> AuthenticatedPrincipal:
     """Resolve, verify and authorize the operator for one `/control` request.
 
     Raises the `401`/`403` this module's docstring describes; never returns a
     principal that has not cleared `permissions.is_allowed(principal,
     action)`.
     """
-    credentials = _parse_basic_credentials(request)
-    if credentials is None:
-        raise _basic_challenge()
-    username, password = credentials
-    outcome = await authenticate_async(settings.user_registry_file, username, password)
-    if not outcome.ok or outcome.user is None:
-        raise _basic_challenge("Invalid username or password.")
-    user = outcome.user
+    token = request.cookies.get(CONTROL_SESSION_COOKIE)
+    now = datetime.now(timezone.utc)
+    if not token:
+        raise HTTPException(status_code=401, detail="Control session required.")
+    item = await store.get_control_session(
+        session, token, now=now,
+        idle_deadline=now - timedelta(seconds=settings.control_session_idle_ttl_seconds),
+    )
+    user = lookup_user(settings.user_registry_file, item.user_id) if item else None
+    if item is None or user is None or not user.enabled:
+        raise HTTPException(status_code=401, detail="Control session required.")
     principal = AuthenticatedPrincipal(
         user_id=user.user_id,
         email=user.email,
@@ -240,7 +257,7 @@ async def _control_principal(request: Request, action: Action) -> AuthenticatedP
         allowed_projects=user.allowed_projects,
         scopes=user.scopes,
         can_approve_sensitive=user.can_approve_sensitive,
-        auth_scheme="basic",
+        auth_scheme="control_session",
     )
     if not permissions.is_allowed(principal, action):
         raise HTTPException(
@@ -252,6 +269,59 @@ async def _control_principal(request: Request, action: Action) -> AuthenticatedP
             ),
         )
     return principal
+
+
+@router.get("/login", response_class=HTMLResponse)
+async def control_login_form() -> Response:
+    csrf = secrets.token_urlsafe(32)
+    response = HTMLResponse(f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CodexBridge Control · Sign in</title></head>
+<body><main><h1>CodexBridge Control</h1><form method="post" action="/control/login">
+<input type="hidden" name="csrf_token" value="{html.escape(csrf)}">
+<label>Username <input name="username" autocomplete="username" required></label>
+<label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+<button type="submit">Sign in</button></form></main></body></html>''', headers={"Cache-Control": "no-store"})
+    _set_csrf_cookie(response, csrf)
+    return response
+
+
+@router.post("/login")
+async def control_login(
+    request: Request, response: Response, username: str = Form(...),
+    password: str = Form(...), csrf_token: str = Form(...),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    _require_csrf(request, csrf_token)
+    outcome = await authenticate_async(settings.user_registry_file, username, password)
+    if not outcome.ok or outcome.user is None or not outcome.user.enabled:
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    old = request.cookies.get(CONTROL_SESSION_COOKIE)
+    now = datetime.now(timezone.utc)
+    if old:
+        await store.revoke_control_session(session, old, now=now)
+    token = generate_access_token()
+    await store.create_control_session(
+        session, token=token, user_id=outcome.user.user_id, created_at=now,
+        expires_at=now + timedelta(seconds=settings.control_session_absolute_ttl_seconds),
+    )
+    redirect = RedirectResponse("/control", status_code=303, headers={"Cache-Control": "no-store"})
+    _set_session_cookie(redirect, token, settings.control_session_absolute_ttl_seconds)
+    _set_csrf_cookie(redirect, secrets.token_urlsafe(32))
+    return redirect
+
+
+@router.post("/logout")
+async def control_logout(
+    request: Request, csrf_token: str | None = Form(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    _require_csrf(request, csrf_token or request.headers.get("X-CSRF-Token"))
+    token = request.cookies.get(CONTROL_SESSION_COOKIE)
+    if token:
+        await store.revoke_control_session(session, token, now=datetime.now(timezone.utc))
+    response = RedirectResponse("/control/login", status_code=303, headers={"Cache-Control": "no-store"})
+    response.delete_cookie(CONTROL_SESSION_COOKIE, path="/control")
+    response.delete_cookie(CONTROL_CSRF_COOKIE, path="/control")
+    return response
 
 
 async def _mint_page_token(session: AsyncSession, principal: AuthenticatedPrincipal) -> str:
@@ -533,12 +603,17 @@ def _page(title: str, body: str, *, active: str = "fleet", breadcrumbs: str = ""
   </head>
   <body>
     <header><div><a class="brand" href="/control">CodexBridge Control</a>
-      <nav>{nav}</nav>
+      <nav>{nav} <button id="control-logout" type="button">Sign out</button></nav>
     </div></header>
     <main>{breadcrumbs}{body}</main>
-  </body>
-</html>"""
-    )
+""" + '''<script>
+document.getElementById("control-logout").addEventListener("click", async function () {
+  const match = document.cookie.match(/(?:^|; )''' + CONTROL_CSRF_COOKIE + '''=([^;]*)/);
+  if (!match) return;
+  const response = await fetch("/control/logout", {method: "POST", headers: {"X-CSRF-Token": decodeURIComponent(match[1])}});
+  if (response.redirected) window.location = response.url;
+});
+</script></body></html>''', headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
 
 
 # ---------------------------------------------------------------------------
@@ -551,7 +626,7 @@ async def control_home(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
-    principal = await _control_principal(request, permissions.NODES_READ)
+    principal = await _control_principal(request, permissions.NODES_READ, session)
     rows = await store.list_nodes(session)
 
     body_rows = []
@@ -590,7 +665,7 @@ async def control_nodes(
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
     """Stable Nodes destination; the fleet remains the compact overview."""
-    principal = await _control_principal(request, permissions.NODES_READ)
+    principal = await _control_principal(request, permissions.NODES_READ, session)
     rows = await store.list_nodes(session)
     rendered = []
     for node, executor in rows:
@@ -614,7 +689,7 @@ async def control_projects(
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
     """Project dashboard using the same visibility and status calculations as JSON."""
-    principal = await _control_principal(request, permissions.PROJECTS_READ)
+    principal = await _control_principal(request, permissions.PROJECTS_READ, session)
     allowed = visible_projects(principal)
     projects = await store.list_projects(session)
     if allowed is not None:
@@ -673,7 +748,7 @@ async def control_decisions(
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
     """One administrative inbox; approval writes go through the real decision API."""
-    principal = await _control_principal(request, permissions.DECISIONS_READ)
+    principal = await _control_principal(request, permissions.DECISIONS_READ, session)
     projects = visible_projects(principal)
     rows = await store.list_decisions_page(session, project_ids=projects, decision_states=["pending"], limit=50)
     can_decide = permissions.is_allowed(principal, permissions.DECISIONS_DECIDE)
@@ -857,7 +932,7 @@ async def control_node_detail(
     state: str | None = Query(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
-    principal = await _control_principal(request, permissions.NODES_READ)
+    principal = await _control_principal(request, permissions.NODES_READ, session)
     row = await store.get_node(session, node_id)
     if row is None:
         raise HTTPException(status_code=404, detail="No such node.")
@@ -978,7 +1053,7 @@ async def control_invite(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
-    principal = await _control_principal(request, permissions.NODES_READ)
+    principal = await _control_principal(request, permissions.NODES_READ, session)
     can_invite = permissions.is_allowed(principal, permissions.NODES_INVITE)
 
     if not can_invite:

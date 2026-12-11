@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     # in, the operator signs in again.
     oauth_refresh_token_ttl_seconds: int = 2592000
     oauth_allow_unauthenticated_discovery: bool = True
+    # Control cookie sessions: short absolute lifetime plus bounded idle time.
+    control_session_absolute_ttl_seconds: int = 28800
+    control_session_idle_ttl_seconds: int = 1800
     # How long an audit row is kept. `POST /api/v1/auth/sign-in` is the first
     # unauthenticated write path into `audit_events` — every other `record_event`
     # call site sits behind authentication — so a rejected attempt commits a row,

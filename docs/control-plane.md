@@ -8,6 +8,13 @@ entidades significam e por que são separadas**. O protocolo pelo fio está em
 
 ## As três regras da #73 que decidiram o formato
 
+O painel `/control` usa uma sessão opaca própria, com armazenamento
+server-side de hash e cookie limitado ao painel. Ela substitui o Basic por
+requisição da primeira versão sem alterar as APIs REST/MCP: o cookie nunca é
+interpretado como OAuth bearer. A sessão aplica RBAC, conta habilitada,
+revogação, idle TTL, validade absoluta e CSRF nas mutações; veja também
+`docs/security.md` e `docs/threat-model.md`.
+
 Cada uma descarta a mudança menor que teria sido tentadora.
 
 **1. "A project MUST NOT be structurally owned by a node or by GitHub."**
@@ -589,47 +596,19 @@ evita:
   Stage 4, acima) é o `403` real da rota, mostrado como veio — a UI não tenta
   adivinhar a regra e arrisca divergir dela.
 
-### Autenticação: HTTP Basic, reverificado a cada request, mintando um Bearer comum por render
+### Autenticação: sessão opaca exclusiva do Control
 
-`current_principal` (`gateway/app/api/auth.py`) só lê `Authorization: Bearer`
-— e uma navegação de browser normal não anexa header nenhum. Exigir esse
-mesmo header em `GET /control` tornaria a tela inalcançável por um browser
-comum, o que não pode ser "o painel que o operador abre na frida". A solução
-adotada é **HTTP Basic**, reverificado a cada request contra a mesma
-`authenticate_async` (a checagem de senha de custo constante) que
-`/oauth/authorize` e `POST /api/v1/auth/sign-in` já usam — não uma segunda. O
-browser reenvia a credencial Basic sozinho em toda navegação subsequente
-(clique em link, paginação, reload) sem sessão no servidor, sem cookie, sem
-token em URL. Uma sessão de cookie foi deliberadamente descartada: exigiria
-sua própria defesa contra CSRF, um segundo mecanismo de credencial para
-manter correto ao lado do que a superfície JSON já tem — exatamente a forma
-que `docs/napkin-lessons.md` já alerta contra repetir.
+O login de `/control` deriva PBKDF2 uma vez e cria uma sessão de alta
+entropia. O cookie é `Secure`, `HttpOnly`, `SameSite=Lax` e limitado a
+`/control`; somente o hash do token vai para `control_sessions`, uma tabela
+separada de OAuth. Cada navegação revalida validade, idle TTL, revogação,
+usuário habilitado e RBAC sem derivar a senha novamente.
 
-Toda rota do módulo passa por `_control_principal`, que resolve a credencial
-Basic, chama `authenticate_async`, deriva um `AuthenticatedPrincipal` e chama
-`permissions.is_allowed(principal, action)` — **o mesmo catálogo** que
-`require_action` aplica em `/api/v1/**`. Uma credencial ausente ou errada é
-`401` com `WWW-Authenticate: Basic`; uma credencial válida sem o escopo certo
-é `403` explícito, nomeando a ação exigida — nunca um redirecionamento
-silencioso, nunca uma página em branco. É isso que "recusar na porta"
-significa aqui: a recusa acontece antes de qualquer linha de dado da frota
-ser lida, não depois de um `fetch()` já ter chegado ao browser e falhado.
-
-O que Basic **não** resolve: as ações de escrita continuam exigindo
-`Authorization: Bearer`, porque é o único esquema que `/api/v1/**` aceita e
-esta PR não é o lugar para ensinar um segundo. Por isso `GET
-/control/nodes/{nodeId}` — a única tela com botões que escrevem — minta um
-token OAuth comum a cada render, pela mesma `store.create_oauth_access_token`
-que `POST /api/v1/auth/sign-in` usa, com o mesmo teto de escopo
-(`principal.scopes ∩ settings.oauth_scopes()`), caindo na mesma tabela
-`oauth_access_tokens` que `current_principal` lê. Embutido uma vez, inline,
-num `<script>` — nunca em URL, query string, log ou `audit_events` (mintar
-não chama `record_event`, do mesmo jeito que nenhuma outra leitura deste
-código é auditada; só as escritas que esse token depois habilita são).
-Custo: `authenticate_async` reverificada a cada clique é o preço de não ter
-estado de sessão nenhum — aceitável para um console de operador único; o
-limitador de taxa (`gateway/app/main.py`) cobre todo o router pela mesma
-razão que cobre o `POST /oauth/authorize`.
+Login e logout são POSTs com CSRF explícito e validação de `Origin`/`Referer`.
+As páginas são `no-store` e logout revoga a sessão de verdade. Basic não é
+aceito no Control. REST/MCP continuam aceitando somente os Bearer/OAuth já
+contratados; o cookie não atravessa essa fronteira. As ações da tela continuam
+chamando as rotas REST existentes, preservando seus contratos e autorização.
 
 ### `resourcePath`/`rootPath`: a mesma exceção já registrada, não uma nova
 

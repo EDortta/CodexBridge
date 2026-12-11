@@ -18,6 +18,25 @@
 
 ## Ameaças e controles
 
+### Sessão opaca do Control
+
+`/control` substitui o Basic deliberado da primeira versão por uma sessão
+server-side separada de OAuth. O token aleatório só aparece no cookie
+`Secure`/`HttpOnly`/`SameSite=Lax` com caminho `/control`; apenas seu hash é
+persistido. Isso reduz o custo da navegação de PBKDF2 por requisição, mas cria
+estado revogável e exige a migration `0025_control_sessions.sql`. A sessão
+revalida identidade, conta habilitada e RBAC em cada request, aplica idle e
+absolute TTL e é revogada por logout. REST/MCP continuam Bearer/OAuth e não
+aceitam o cookie, preservando compatibilidade e isolamento de finalidade.
+
+Login e logout são POSTs com CSRF explícito e validação de origem conforme o
+`public_base_url` atrás do proxy; páginas autenticadas são `no-store`. O
+logout revoga de verdade a sessão. O custo PBKDF2, rate limiting e mensagens
+opacas de falha continuam no login; a contrapartida aceita é que o gateway
+precisa ler o registro de usuários a cada navegação para reconhecer contas
+desabilitadas ou RBAC alterado. O BFF ainda usa os contratos REST existentes
+para ações: nenhum bearer OAuth é aceito como cookie de Control.
+
 ### Acesso indevido a projeto não autorizado
 
 * controle: `project_id` obrigatório, sem path arbitrário
