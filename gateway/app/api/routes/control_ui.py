@@ -1,11 +1,10 @@
-"""CodexBridge Control — the first server-rendered screens (issue #73 Stage 5).
+"""CodexBridge Control — compact server-rendered administrative navigation.
 
-Four routes, on purpose only four: `GET /control` (fleet), `GET
-/control/nodes/{nodeId}` (node detail: capabilities/engines, discovered
-candidates, authorizations), and `GET /control/invite` (node enrollment invite
-fronting `POST /api/v1/nodes/invite`). Missions,
-Decisions, Audit and Settings are Stage 6; the epic (#73) lists them as
-non-goals for this cycle.
+The persistent shell exposes Fleet, Nodes, Projects and Decisions. Fleet and
+node detail retain the discovery/adoption/authorization controls from issue
+#73; Projects and Decisions are read from the same stores and DTOs as the JSON
+API. Writes remain browser calls to the real `/api/v1/**` contracts, so RBAC,
+audit, optimistic concurrency and idempotency are not duplicated in this UI.
 
 ## HTML in the gateway's own process, not a second deployable
 
@@ -155,11 +154,16 @@ from gateway.app.api import pagination, permissions
 from gateway.app.api.errors import ApiError
 from gateway.app.api.permissions import Action
 from gateway.app.api.routes.authorizations import _authorization_dto
+from gateway.app.api.routes.decisions import _decision_dto
 from gateway.app.api.routes.discovery import _discovered_resource_dto
 from gateway.app.api.routes.nodes import _node_dto
+from gateway.app.api.routes.projects import _batch_status_fields
+from gateway.app.api.routes.decisions import _decision_public_id
+from gateway.app.api import concurrency
 from gateway.app.core.config import settings
 from gateway.app.core.oauth import expires_in, generate_access_token
 from gateway.app.core.users import AuthenticatedPrincipal, authenticate_async
+from gateway.app.api.auth import visible_projects
 from gateway.app.db.session import get_session
 from gateway.app.services import store
 from shared.protocol import Capability
@@ -291,11 +295,21 @@ def _e(value: object) -> str:
 
 
 _BASE_CSS = """
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 64rem;
-       margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+:root { color-scheme: light; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        --ink: #17202a; --muted: #65717d; --line: #d9e0e6; --panel: #fff; --accent: #245b8a; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f4f6f8; color: var(--ink); }
+main, header > div { max-width: 76rem; margin: 0 auto; padding: 0 1rem; }
+header { background: #17202a; color: #fff; border-bottom: 3px solid #2f78ad; }
+header > div { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.5rem; }
+.brand { color: #fff; font-weight: 700; text-decoration: none; letter-spacing: .02em; }
+nav { display: flex; gap: .2rem; flex-wrap: wrap; }
+nav a { color: #dfeaf3; padding: .55rem .7rem; text-decoration: none; border-radius: 4px; }
+nav a:hover, nav a[aria-current="page"] { background: #29465e; color: #fff; }
+main { padding-top: 1.2rem; padding-bottom: 2rem; }
 h1 { font-size: 1.5rem; }
 h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .25rem; }
-table { border-collapse: collapse; width: 100%; margin: .75rem 0; }
+table { border-collapse: collapse; width: 100%; margin: .75rem 0; background: var(--panel); }
 th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #eee; font-size: .92rem; }
 th { color: #555; font-weight: 600; }
 code { background: #f3f3f3; padding: .1rem .3rem; border-radius: 3px; font-size: .88rem; }
@@ -312,7 +326,16 @@ form.inline { display: inline; }
 fieldset { border: 1px solid #ddd; border-radius: 6px; margin: .5rem 0; }
 pre { background: #f3f3f3; padding: .5rem .75rem; border-radius: 4px; overflow-x: auto; font-size: .88rem; }
 pre code { background: none; padding: 0; }
-nav a { margin-right: 1rem; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .8rem 1rem; margin: .8rem 0; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .7rem; }
+.metric { font-size: 1.35rem; font-weight: 700; }
+.metric-label { display: block; color: var(--muted); font-size: .8rem; font-weight: 400; }
+.muted { color: var(--muted); }
+button { border: 1px solid #9daab5; background: #fff; color: var(--ink); border-radius: 4px; padding: .35rem .65rem; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { color: #a22929; }
+button:disabled { cursor: wait; opacity: .55; }
+@media (max-width: 700px) { header > div { align-items: flex-start; flex-direction: column; padding-top: .7rem; padding-bottom: .5rem; } nav a { padding: .3rem .45rem; } table { display: block; overflow-x: auto; white-space: nowrap; } }
 """.strip()
 
 # The node-detail page's write behaviour: Adopt/Deny/Grant/Revoke, each a
@@ -345,6 +368,8 @@ async function callApi(path, body) {
 document.querySelectorAll(".control-adopt").forEach(function (form) {
   form.addEventListener("submit", async function (evt) {
     evt.preventDefault();
+    if (form.dataset.busy === "true") return;
+    form.dataset.busy = "true"; form.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
     const resourceId = form.dataset.resourceId;
     const caps = Array.from(form.querySelectorAll("input[name=cap]:checked")).map(function (el) { return el.value; });
     const projectId = form.projectId.value.trim();
@@ -354,28 +379,33 @@ document.querySelectorAll(".control-adopt").forEach(function (form) {
     if (projectId) { body.projectId = projectId; }
     else if (newId && newName) { body.newProject = { projectId: newId, name: newName }; }
     else {
+      form.dataset.busy = "false"; form.querySelectorAll("button").forEach(function (b) { b.disabled = false; });
       reportError("err-" + resourceId, "Provide an existing projectId or a new project id+name.");
       return;
     }
     try {
       await callApi("/api/v1/discovered-resources/" + encodeURIComponent(resourceId) + "/adopt", body);
       location.reload();
-    } catch (e) { reportError("err-" + resourceId, e.message); }
+    } catch (e) { form.dataset.busy = "false"; form.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); reportError("err-" + resourceId, e.message); }
   });
 });
 document.querySelectorAll(".control-deny").forEach(function (form) {
   form.addEventListener("submit", async function (evt) {
     evt.preventDefault();
+    if (form.dataset.busy === "true" || !window.confirm("Deny this discovery candidate?")) return;
+    form.dataset.busy = "true"; form.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
     const resourceId = form.dataset.resourceId;
     try {
       await callApi("/api/v1/discovered-resources/" + encodeURIComponent(resourceId) + "/deny", undefined);
       location.reload();
-    } catch (e) { reportError("err-" + resourceId, e.message); }
+    } catch (e) { form.dataset.busy = "false"; form.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); reportError("err-" + resourceId, e.message); }
   });
 });
 document.querySelectorAll(".control-grant").forEach(function (form) {
   form.addEventListener("submit", async function (evt) {
     evt.preventDefault();
+    if (form.dataset.busy === "true") return;
+    form.dataset.busy = "true"; form.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
     const projectId = form.dataset.projectId;
     const caps = Array.from(form.querySelectorAll("input[name=cap]:checked")).map(function (el) { return el.value; });
     try {
@@ -384,12 +414,14 @@ document.querySelectorAll(".control-grant").forEach(function (form) {
         { capabilities: caps }
       );
       location.reload();
-    } catch (e) { reportError("err-auth-" + projectId, e.message); }
+    } catch (e) { form.dataset.busy = "false"; form.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); reportError("err-auth-" + projectId, e.message); }
   });
 });
 document.querySelectorAll(".control-revoke").forEach(function (form) {
   form.addEventListener("submit", async function (evt) {
     evt.preventDefault();
+    if (form.dataset.busy === "true" || !window.confirm("Revoke this project authorization?")) return;
+    form.dataset.busy = "true"; form.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
     const projectId = form.dataset.projectId;
     try {
       await callApi(
@@ -397,7 +429,7 @@ document.querySelectorAll(".control-revoke").forEach(function (form) {
         undefined
       );
       location.reload();
-    } catch (e) { reportError("err-auth-" + projectId, e.message); }
+    } catch (e) { form.dataset.busy = "false"; form.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); reportError("err-auth-" + projectId, e.message); }
   });
 });
 """.strip()
@@ -446,8 +478,11 @@ def _page(title: str, body: str) -> HTMLResponse:
     <style>{_BASE_CSS}</style>
   </head>
   <body>
-    <nav><a href="/control">Fleet</a><a href="/control/invite">Invite a node</a></nav>
-    {body}
+    <header><div><a class="brand" href="/control">CodexBridge Control</a>
+      <nav><a href="/control" aria-current="page">Fleet</a><a href="/control/nodes">Nodes</a>
+      <a href="/control/projects">Projects</a><a href="/control/decisions">Decisions</a></nav>
+    </div></header>
+    <main>{body}</main>
   </body>
 </html>"""
     )
@@ -494,6 +529,119 @@ async def control_home(
     {table}
     """
     return _page("CodexBridge Control", body)
+
+
+@router.get("/nodes", response_class=HTMLResponse)
+async def control_nodes(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> HTMLResponse:
+    """Stable Nodes destination; the fleet remains the compact overview."""
+    principal = await _control_principal(request, permissions.NODES_READ)
+    rows = await store.list_nodes(session)
+    rendered = []
+    for node, executor in rows:
+        dto = _node_dto(node, executor)
+        rendered.append(
+            f"<tr><td><a href=\"/control/nodes/{_e(node.id)}\">{_e(dto['displayName'])}</a>"
+            f"<br><span class=\"muted\"><code>{_e(node.id)}</code></span></td>"
+            f"<td>{_health_tag(dto['health'])}</td><td>{_e(dto['admissionState'])}</td>"
+            f"<td>{'stale' if dto['inventoryStale'] else 'current'}</td>"
+            f"<td>{_e(dto['lastSeenAt']) or '&mdash;'}</td></tr>"
+        )
+    body = f"""<h1>Nodes</h1><p class=\"hint\">{len(rows)} registered node(s). Admission, health, heartbeat and inventory freshness are separate facts.</p>
+    <div class=\"panel\"><table><thead><tr><th>Node</th><th>Health</th><th>Admission</th><th>Inventory</th><th>Last heartbeat</th></tr></thead>
+    <tbody>{''.join(rendered) or '<tr><td colspan=5>No Bridge Nodes registered.</td></tr>'}</tbody></table></div>"""
+    return _page("CodexBridge Control · Nodes", body)
+
+
+@router.get("/projects", response_class=HTMLResponse)
+async def control_projects(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> HTMLResponse:
+    """Project dashboard using the same visibility and status calculations as JSON."""
+    principal = await _control_principal(request, permissions.PROJECTS_READ)
+    allowed = visible_projects(principal)
+    projects = await store.list_projects(session)
+    if allowed is not None:
+        projects = [project for project in projects if project.id in allowed]
+    fields = await _batch_status_fields(session, projects)
+    rendered = []
+    for project in projects:
+        dto = fields[project.id]
+        availability = "enabled" if dto["enabled"] else "disabled"
+        reason = "healthy" if dto["health"] == "ok" else {
+            "degraded": "enabled, but no assigned executor is live",
+            "unknown": "enabled, but no executor is assigned",
+            "disabled": "disabled by registry",
+        }.get(dto["health"], dto["health"])
+        rendered.append(f"""<tr><td><strong>{_e(dto['name'])}</strong><br><code>{_e(dto['id'])}</code></td>
+        <td>{_e(availability)}</td><td>{_health_tag(dto['health'])}<br><span class=\"muted\">{_e(reason)}</span></td>
+        <td>{dto['pendingDecisions']}</td><td>{dto['activeMissions']}</td><td>{dto['totalSessions']}</td></tr>""")
+    body = f"""<h1>Projects</h1><p class=\"hint\">Only projects visible to this account are shown. Availability explains why a project cannot currently run.</p>
+    <div class=\"panel\"><table><thead><tr><th>Project</th><th>Registry</th><th>Availability</th><th>Pending decisions</th><th>Active missions</th><th>Sessions</th></tr></thead>
+    <tbody>{''.join(rendered) or '<tr><td colspan=6>No visible projects.</td></tr>'}</tbody></table></div>"""
+    return _page("CodexBridge Control · Projects", body)
+
+
+_DECISION_JS = """
+async function resolveDecision(form, outcome) {
+  if (form.dataset.busy === "true") return;
+  const question = outcome === "approve" ? "Approve this mission?" : "Reject this mission?";
+  if (!window.confirm(question)) return;
+  form.dataset.busy = "true";
+  form.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
+  const reason = form.querySelector("textarea")?.value.trim() || "";
+  const endpoint = form.dataset.endpoint.replace(/\/(approve|reject)$/, "/" + outcome);
+  const body = outcome === "approve" ? { confirm: true, reason: reason || undefined } : { reason: reason || "Rejected by operator" };
+  try {
+    const response = await fetch(endpoint, { method: "POST", headers: {
+      "Content-Type": "application/json", "Authorization": "Bearer " + CB_TOKEN,
+      "If-Match": form.dataset.etag, "Idempotency-Key": crypto.randomUUID()
+    }, body: JSON.stringify(body) });
+    const data = await response.json().catch(function () { return {}; });
+    if (!response.ok) throw new Error(data.message || response.status + " " + response.statusText);
+    location.reload();
+  } catch (error) {
+    form.dataset.busy = "false"; form.querySelectorAll("button").forEach(function (b) { b.disabled = false; });
+    form.querySelector(".error").textContent = error.message;
+  }
+}
+document.querySelectorAll(".decision-action").forEach(function (form) {
+  form.addEventListener("submit", function (event) { event.preventDefault(); resolveDecision(form, form.dataset.outcome); });
+});
+""".strip()
+
+
+@router.get("/decisions", response_class=HTMLResponse)
+async def control_decisions(
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> HTMLResponse:
+    """One administrative inbox; approval writes go through the real decision API."""
+    principal = await _control_principal(request, permissions.DECISIONS_READ)
+    projects = visible_projects(principal)
+    rows = await store.list_decisions_page(session, project_ids=projects, decision_states=["pending"], limit=50)
+    can_decide = permissions.is_allowed(principal, permissions.DECISIONS_DECIDE)
+    token = await _mint_page_token(session, principal) if can_decide and rows else ""
+    rendered = []
+    for row in rows[:50]:
+        dto = _decision_dto(row)
+        public_id = _decision_public_id(row)
+        controls = ""
+        if can_decide:
+            controls = f"""<form class=\"decision-action\" data-endpoint=\"/api/v1/decisions/{_e(public_id)}/approve\" data-outcome=\"approve\" data-etag=\"{_e(concurrency.etag_for(row.revision))}\">
+            <textarea placeholder=\"Optional reason\"></textarea><button class=\"primary\" type=\"submit\">Approve</button><button class=\"danger\" type=\"button\" onclick=\"this.form.dataset.outcome='reject'; this.form.requestSubmit()\">Reject</button><span class=\"error\"></span></form>"""
+        else:
+            controls = '<span class="muted">Read-only: decisions.decide required.</span>'
+        rendered.append(f"""<tr><td><code>{_e(public_id)}</code><br><span class=\"muted\">{_e(dto.get('decisionType'))}</span></td>
+        <td><code>{_e(dto.get('projectId'))}</code></td><td>{_e(dto.get('request'))}</td><td>{_e(dto.get('risk'))}</td><td>{controls}</td></tr>""")
+    script = f"<script>const CB_TOKEN = {json.dumps(token)}; {_DECISION_JS}</script>" if token else ""
+    body = f"""<h1>Decisions</h1><p class=\"hint\">{len(rows)} pending decision(s). Approval and rejection are audited by the Gateway; the visible revision prevents stale actions.</p>
+    <div class=\"panel\"><table><thead><tr><th>Decision</th><th>Project</th><th>Request</th><th>Risk</th><th>Action</th></tr></thead>
+    <tbody>{''.join(rendered) or '<tr><td colspan=5>No pending decisions.</td></tr>'}</tbody></table></div>{script}"""
+    return _page("CodexBridge Control · Decisions", body)
 
 
 # ---------------------------------------------------------------------------
