@@ -296,21 +296,22 @@ def _e(value: object) -> str:
 
 _BASE_CSS = """
 :root { color-scheme: light; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        --ink: #17202a; --muted: #65717d; --line: #d9e0e6; --panel: #fff; --accent: #245b8a; }
+        --ink: #17202a; --muted: #65717d; --line: #d9e0e6; --panel: #fff; --accent: #245b8a; --nav: #102331; }
 * { box-sizing: border-box; }
+html, body { max-width: 100%; overflow-x: hidden; }
 body { margin: 0; background: #f4f6f8; color: var(--ink); }
 main, header > div { max-width: 76rem; margin: 0 auto; padding: 0 1rem; }
-header { background: #17202a; color: #fff; border-bottom: 3px solid #2f78ad; }
+header { background: var(--nav); color: #fff; border-bottom: 3px solid #2f78ad; }
 header > div { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.5rem; }
 .brand { color: #fff; font-weight: 700; text-decoration: none; letter-spacing: .02em; }
 nav { display: flex; gap: .2rem; flex-wrap: wrap; }
 nav a { color: #dfeaf3; padding: .55rem .7rem; text-decoration: none; border-radius: 4px; }
-nav a:hover, nav a[aria-current="page"] { background: #29465e; color: #fff; }
+nav a:hover, nav a[aria-current="page"] { background: #2f78ad; color: #fff; box-shadow: inset 0 -2px #b9e3ff; }
 main { padding-top: 1.2rem; padding-bottom: 2rem; }
-h1 { font-size: 1.5rem; }
-h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .25rem; }
-table { border-collapse: collapse; width: 100%; margin: .75rem 0; background: var(--panel); }
-th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #eee; font-size: .92rem; }
+h1 { font-size: clamp(1.45rem, 2vw, 2rem); margin: .35rem 0 .25rem; }
+h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .35rem; }
+table { border-collapse: collapse; width: 100%; margin: .75rem 0; background: var(--panel); table-layout: fixed; }
+th, td { text-align: left; vertical-align: top; padding: .55rem .6rem; border-bottom: 1px solid #eee; font-size: .92rem; overflow-wrap: anywhere; }
 th { color: #555; font-weight: 600; }
 code { background: #f3f3f3; padding: .1rem .3rem; border-radius: 3px; font-size: .88rem; }
 .tag { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .8rem; }
@@ -326,16 +327,37 @@ form.inline { display: inline; }
 fieldset { border: 1px solid #ddd; border-radius: 6px; margin: .5rem 0; }
 pre { background: #f3f3f3; padding: .5rem .75rem; border-radius: 4px; overflow-x: auto; font-size: .88rem; }
 pre code { background: none; padding: 0; }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .8rem 1rem; margin: .8rem 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: .8rem 1rem; margin: .8rem 0; min-width: 0; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .7rem; }
+.status-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .6rem; margin: 1rem 0; }
+.status-card { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: .7rem .8rem; min-width: 0; }
+.status-card .metric { overflow-wrap: anywhere; }
+.metric-label { text-transform: uppercase; letter-spacing: .06em; }
 .metric { font-size: 1.35rem; font-weight: 700; }
-.metric-label { display: block; color: var(--muted); font-size: .8rem; font-weight: 400; }
+.metric-label { display: block; color: var(--muted); font-size: .72rem; font-weight: 600; }
 .muted { color: var(--muted); }
+.breadcrumb { color: var(--muted); font-size: .88rem; margin: 0 0 .75rem; }
+.breadcrumb a { color: var(--accent); }
+.page-header { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; }
+.page-header > * { min-width: 0; }
+.technical { color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
+.truncate { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.candidate-table th:nth-child(1) { width: 14%; } .candidate-table th:nth-child(2) { width: 10%; }
+.candidate-table th:nth-child(3) { width: 28%; } .candidate-table th:nth-child(4) { width: 34%; }
+.technical-block { display: grid; gap: .25rem; min-width: 0; }
+.technical-block code { display: block; overflow-wrap: anywhere; word-break: break-word; }
+details > summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.action-stack, .control-adopt, .control-grant { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.action-stack form { display: inline-flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
+input, textarea { max-width: 100%; min-width: 0; border: 1px solid #aeb9c3; border-radius: 4px; padding: .38rem .45rem; }
+fieldset.capabilities { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .25rem .55rem; }
 button { border: 1px solid #9daab5; background: #fff; color: var(--ink); border-radius: 4px; padding: .35rem .65rem; cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.danger { color: #a22929; }
 button:disabled { cursor: wait; opacity: .55; }
-@media (max-width: 700px) { header > div { align-items: flex-start; flex-direction: column; padding-top: .7rem; padding-bottom: .5rem; } nav a { padding: .3rem .45rem; } table { display: block; overflow-x: auto; white-space: nowrap; } }
+@media (max-width: 900px) { .status-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 700px) { header > div { align-items: flex-start; flex-direction: column; padding-top: .7rem; padding-bottom: .5rem; } nav a { padding: .3rem .45rem; } .page-header { flex-direction: column; } .status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } table { display: block; overflow: visible; white-space: normal; } thead { display: none; } tbody, tr, td { display: block; width: 100%; } tr { border-bottom: 1px solid var(--line); padding: .4rem 0; } td { border: 0; padding: .3rem 0; } td:before { content: attr(data-label); display: block; color: var(--muted); font-size: .72rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; } .truncate { white-space: normal; overflow: visible; text-overflow: clip; } }
+@media (max-width: 380px) { main, header > div { padding-left: .7rem; padding-right: .7rem; } .status-grid { grid-template-columns: 1fr 1fr; gap: .4rem; } .status-card { padding: .55rem; } }
 """.strip()
 
 # The node-detail page's write behaviour: Adopt/Deny/Grant/Revoke, each a
@@ -439,6 +461,31 @@ def _health_tag(health: str) -> str:
     return f'<span class="tag tag-{_e(health)}">{_e(health)}</span>'
 
 
+def _compact(value: object, *, limit: int = 42) -> str:
+    """Keep long operator/node values legible without losing their full value."""
+    text = "" if value is None else str(value)
+    shown = text if len(text) <= limit else text[: limit - 1] + "…"
+    return f'<span class="truncate" title="{_e(text)}">{_e(shown) or "&mdash;"}</span>'
+
+
+def _status_card(label: str, value: str, detail: object = "") -> str:
+    return f'<div class="status-card"><span class="metric-label">{_e(label)}</span><div class="metric">{value}</div><div class="muted">{_e(detail)}</div></div>'
+
+
+def _node_status_section(dto: dict) -> str:
+    health = dto.get("health") or "unknown"
+    connectivity = {"ok": "Connected", "degraded": "Connected", "offline": "Offline", "unknown": "Unknown"}.get(health, health)
+    inventory = "Stale" if dto.get("inventoryStale") else "Current"
+    heartbeat = dto.get("lastSeenAt") or "Never observed"
+    return f'''<div class="status-grid">
+      {_status_card("Connectivity", _e(connectivity), "derived from real executor liveness")}
+      {_status_card("Health", _health_tag(health), dto.get("healthReason") or "No additional reason reported")}
+      {_status_card("Admission", _e(dto.get("admissionState") or "unknown"), "node admission state")}
+      {_status_card("Inventory", _e(inventory), dto.get("inventoryObservedAt") or "No inventory observation")}
+      {_status_card("Heartbeat", _compact(heartbeat, limit=25), "last executor heartbeat")}
+    </div>'''
+
+
 def _capability_checkboxes(*, checked: frozenset[Capability] = frozenset()) -> str:
     """One `<label><input type=checkbox name=cap value=...>...` per `Capability`.
 
@@ -461,7 +508,7 @@ def _capability_checkboxes(*, checked: frozenset[Capability] = frozenset()) -> s
     return "\n      ".join(boxes)
 
 
-def _page(title: str, body: str) -> HTMLResponse:
+def _page(title: str, body: str, *, active: str = "fleet", breadcrumbs: str = "") -> HTMLResponse:
     """The one page skeleton every `/control` route renders through.
 
     `title` must never carry `resourcePath`/`rootPath` -- see the module
@@ -469,6 +516,13 @@ def _page(title: str, body: str) -> HTMLResponse:
     passes a title built from static strings and, at most, a node's
     `displayName`/id, which are not in that sensitive category.
     """
+    nav_items = (("fleet", "/control", "Fleet"), ("nodes", "/control/nodes", "Nodes"),
+                 ("projects", "/control/projects", "Projects"), ("decisions", "/control/decisions", "Decisions"))
+    nav_links = []
+    for key, href, label in nav_items:
+        current = ' aria-current="page"' if active == key else ""
+        nav_links.append(f'<a href="{href}"{current}>{label}</a>')
+    nav = "".join(nav_links)
     return HTMLResponse(
         f"""<!doctype html>
 <html lang="en">
@@ -479,10 +533,9 @@ def _page(title: str, body: str) -> HTMLResponse:
   </head>
   <body>
     <header><div><a class="brand" href="/control">CodexBridge Control</a>
-      <nav><a href="/control" aria-current="page">Fleet</a><a href="/control/nodes">Nodes</a>
-      <a href="/control/projects">Projects</a><a href="/control/decisions">Decisions</a></nav>
+      <nav>{nav}</nav>
     </div></header>
-    <main>{body}</main>
+    <main>{breadcrumbs}{body}</main>
   </body>
 </html>"""
     )
@@ -528,7 +581,7 @@ async def control_home(
     <p class="hint">Signed in as {_e(principal.user_id)}. {len(rows)} node(s).</p>
     {table}
     """
-    return _page("CodexBridge Control", body)
+    return _page("CodexBridge Control", body, active="fleet")
 
 
 @router.get("/nodes", response_class=HTMLResponse)
@@ -552,7 +605,7 @@ async def control_nodes(
     body = f"""<h1>Nodes</h1><p class=\"hint\">{len(rows)} registered node(s). Admission, health, heartbeat and inventory freshness are separate facts.</p>
     <div class=\"panel\"><table><thead><tr><th>Node</th><th>Health</th><th>Admission</th><th>Inventory</th><th>Last heartbeat</th></tr></thead>
     <tbody>{''.join(rendered) or '<tr><td colspan=5>No Bridge Nodes registered.</td></tr>'}</tbody></table></div>"""
-    return _page("CodexBridge Control · Nodes", body)
+    return _page("CodexBridge Control · Nodes", body, active="nodes")
 
 
 @router.get("/projects", response_class=HTMLResponse)
@@ -582,7 +635,7 @@ async def control_projects(
     body = f"""<h1>Projects</h1><p class=\"hint\">Only projects visible to this account are shown. Availability explains why a project cannot currently run.</p>
     <div class=\"panel\"><table><thead><tr><th>Project</th><th>Registry</th><th>Availability</th><th>Pending decisions</th><th>Active missions</th><th>Sessions</th></tr></thead>
     <tbody>{''.join(rendered) or '<tr><td colspan=6>No visible projects.</td></tr>'}</tbody></table></div>"""
-    return _page("CodexBridge Control · Projects", body)
+    return _page("CodexBridge Control · Projects", body, active="projects")
 
 
 _DECISION_JS = """
@@ -641,7 +694,7 @@ async def control_decisions(
     body = f"""<h1>Decisions</h1><p class=\"hint\">{len(rows)} pending decision(s). Approval and rejection are audited by the Gateway; the visible revision prevents stale actions.</p>
     <div class=\"panel\"><table><thead><tr><th>Decision</th><th>Project</th><th>Request</th><th>Risk</th><th>Action</th></tr></thead>
     <tbody>{''.join(rendered) or '<tr><td colspan=5>No pending decisions.</td></tr>'}</tbody></table></div>{script}"""
-    return _page("CodexBridge Control · Decisions", body)
+    return _page("CodexBridge Control · Decisions", body, active="decisions")
 
 
 # ---------------------------------------------------------------------------
@@ -706,14 +759,16 @@ def _candidate_row(node_id: str, dto: dict, *, decidable: bool) -> str:
     </form>
     <div class="error" id="err-{_e(dto['id'])}"></div>
     """
+    technical = f'''<div class="technical-block">
+      <span class="technical"><strong>Path</strong> {_compact(dto.get("resourcePath"))}</span>
+      <span class="technical"><strong>Root</strong> {_compact(dto.get("rootPath"))}</span>
+      <span class="technical"><strong>Remote</strong> {_compact(dto.get("remoteUrl"))}</span>
+    </div>'''
     return f"""<tr>
-  <td><code>{_e(dto['id'])}</code></td>
-  <td>{_e(dto['state'])}</td>
-  <td>{_e(dto['suggestedName']) or '&mdash;'}</td>
-  <td><code>{_e(dto['resourcePath'])}</code></td>
-  <td><code>{_e(dto['rootPath'])}</code></td>
-  <td>{_e(dto['remoteUrl']) or '&mdash;'}</td>
-  <td>{actions}</td>
+  <td data-label="Candidate"><code title="{_e(dto['id'])}">{_e(dto['id'])}</code><br>{_compact(dto.get('suggestedName'), limit=30)}</td>
+  <td data-label="State">{_e(dto['state'])}</td>
+  <td data-label="Technical details">{technical}</td>
+  <td data-label="Actions"><div class="action-stack">{actions}</div></td>
 </tr>"""
 
 
@@ -846,9 +901,9 @@ async def control_node_detail(
             )
         candidates_section = f"""
         <h2>Discovered candidates</h2>
-        <table><thead><tr><th>Id</th><th>State</th><th>Suggested name</th><th>Resource path</th>
-        <th>Root path</th><th>Remote</th><th>Actions</th></tr></thead>
-        <tbody>{table_rows or '<tr><td colspan=7>No discovered candidates.</td></tr>'}</tbody></table>
+        <p class="hint">Technical values are shortened for scanning; hover or focus them to inspect the complete value.</p>
+        <div class="panel"><table class="candidate-table"><thead><tr><th>Candidate</th><th>State</th><th>Technical details</th><th>Actions</th></tr></thead>
+        <tbody>{table_rows or '<tr><td colspan=4>No discovered candidates.</td></tr>'}</tbody></table></div>
         {next_link}
         """
         if not can_decide:
@@ -901,16 +956,16 @@ async def control_node_detail(
             "</script>"
         )
 
+    breadcrumbs = f'<p class="breadcrumb"><a href="/control">Control</a> / <a href="/control/nodes">Nodes</a> / <strong>{_e(dto["displayName"])}</strong></p>'
     body = f"""
-    <h1>Node: {_e(dto['displayName'])}</h1>
-    <p class="hint">{_health_tag(dto['health'])} &middot; id <code>{_e(node.id)}</code>
-    {' &middot; ' + _e(dto['healthReason']) if dto['healthReason'] else ''}</p>
+    <div class="page-header"><div><h1>{_e(dto['displayName'])}</h1><p class="technical">Node id: <code title="{_e(node.id)}">{_e(node.id)}</code></p></div></div>
+    {_node_status_section(dto)}
     {_capabilities_section(dto)}
     {candidates_section}
     {authorization_section}
     {script}
     """
-    return _page(f"CodexBridge Control · {dto['displayName']}", body)
+    return _page(f"CodexBridge Control · {dto['displayName']}", body, active="nodes", breadcrumbs=breadcrumbs)
 
 
 # ---------------------------------------------------------------------------
@@ -931,7 +986,7 @@ async def control_invite(
     <h1>Invite a node</h1>
     <p class="warn">This account lacks permission to issue node invites.</p>
 """
-        return _page("CodexBridge Control · Invite a node", body)
+        return _page("CodexBridge Control · Invite a node", body, active="nodes")
 
     token = await _mint_page_token(session, principal)
     gateway_url = settings.public_base_url.rstrip("/")
@@ -1001,4 +1056,4 @@ async def control_invite(
     </div>
     {script}
 """
-    return _page("CodexBridge Control · Invite a node", body)
+    return _page("CodexBridge Control · Invite a node", body, active="nodes")

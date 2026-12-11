@@ -255,6 +255,30 @@ async def test_control_home_with_the_admin_scope_is_allowed(api) -> None:
     assert "E1" in response.text
 
 
+async def test_control_navigation_marks_the_current_destination(api) -> None:
+    for path, current, inactive in (
+        ("/control", "Fleet", "Nodes"),
+        ("/control/nodes", "Nodes", "Fleet"),
+        ("/control/projects", "Projects", "Fleet"),
+        ("/control/decisions", "Decisions", "Fleet"),
+    ):
+        response = api.get(path, headers=basic("admin"))
+        assert response.status_code == 200
+        assert f'<a href="{path}" aria-current="page">{current}</a>' in response.text
+        assert response.text.count('aria-current="page"') == 1
+        assert f'>{inactive}</a>' in response.text
+
+
+async def test_node_detail_has_nodes_navigation_breadcrumb_and_real_status_facts(api) -> None:
+    response = api.get("/control/nodes/E1", headers=basic("admin"))
+    assert response.status_code == 200
+    assert '<a href="/control/nodes" aria-current="page">Nodes</a>' in response.text
+    assert '<p class="breadcrumb"><a href="/control">Control</a> / <a href="/control/nodes">Nodes</a>' in response.text
+    for label in ("Connectivity", "Health", "Admission", "Inventory", "Heartbeat"):
+        assert label in response.text
+    assert "Capabilities &amp; engines" in response.text
+
+
 async def test_control_home_escapes_a_hostile_display_name(api) -> None:
     await set_node_display_name(api.factory, "E1", "<script>alert(1)</script>")
     response = api.get("/control", headers=basic("admin"))
@@ -322,6 +346,22 @@ async def test_control_node_detail_shows_the_candidate_resource_path(api) -> Non
     assert "/srv/projects/hub" in response.text
     title_line = response.text.split("<title>", 1)[1].split("</title>", 1)[0]
     assert "/srv/projects/hub" not in title_line
+
+
+async def test_control_node_detail_bounds_long_candidate_values_without_losing_access(api) -> None:
+    long_path = "/srv/" + ("very-long-project-directory-" * 8)
+    long_remote = "https://forge.example/" + ("nested/repository/" * 8)
+    await seed_resource(api.factory, resource_id="candidate-with-a-long-id-" + ("x" * 40), resource_path=long_path)
+    async with api.factory() as session:
+        resource = (await session.execute(select(DiscoveredResourceModel))).scalars().first()
+        resource.evidence_json = json.dumps({"remote_url": long_remote})
+        await session.commit()
+    response = api.get("/control/nodes/E1", headers=basic("admin"))
+    assert response.status_code == 200
+    assert f'title="{long_path}"' in response.text
+    assert f'title="{long_remote}"' in response.text
+    assert "Technical details" in response.text
+    assert "overflow-x: hidden" in response.text
 
 
 async def test_control_node_detail_paginates_discovered_candidates(api) -> None:
