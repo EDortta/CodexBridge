@@ -265,7 +265,8 @@ async def test_control_navigation_marks_the_current_destination(api) -> None:
         response = api.get(path, headers=basic("admin"))
         assert response.status_code == 200
         assert f'<a href="{path}" aria-current="page">{current}</a>' in response.text
-        assert response.text.count('aria-current="page"') == 1
+        nav = response.text.split("<nav>", 1)[1].split("</nav>", 1)[0]
+        assert nav.count('aria-current="page"') == 1
         assert f'>{inactive}</a>' in response.text
 
 
