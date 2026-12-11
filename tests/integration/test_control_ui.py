@@ -160,7 +160,27 @@ async def api(users_file, monkeypatch):
 
     app.dependency_overrides[get_session] = override
 
-    client = TestClient(app, raise_server_exceptions=False)
+    class SessionClient(TestClient):
+        """Compatibility adapter: old callers' Basic fixture now performs real login."""
+        def request(self, method, url, **kwargs):
+            headers = kwargs.get("headers") or {}
+            authorization = headers.get("Authorization", "")
+            if authorization.startswith("Basic "):
+                decoded = base64.b64decode(authorization[6:]).decode("utf-8")
+                username, password = decoded.split(":", 1)
+                login = super().get("/control/login")
+                csrf = login.text.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+                super().post(
+                    "/control/login",
+                    data={"username": username, "password": password, "csrf_token": csrf},
+                    headers={"Origin": settings.public_base_url},
+                )
+                headers = dict(headers)
+                headers.pop("Authorization", None)
+                kwargs["headers"] = headers
+            return super().request(method, url, **kwargs)
+
+    client = SessionClient(app, base_url="https://testserver", raise_server_exceptions=False)
     client.factory = factory  # type: ignore[attr-defined]
     yield client
     await engine.dispose()
@@ -226,15 +246,35 @@ async def grant(factory, *, node_id: str = "E1", project_id: str, capabilities: 
         await session.commit()
 
 
+def csrf_headers(api) -> dict[str, str]:
+    return {"X-CSRF-Token": api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE)}
+
+
 # ---------------------------------------------------------------------------
 # GET /control — fleet list
 # ---------------------------------------------------------------------------
 
 
+async def test_control_login_sets_scoped_secure_session_and_csrf_cookies(api) -> None:
+    form = api.get("/control/login")
+    assert form.status_code == 200
+    csrf = form.text.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    login = api.post(
+        "/control/login",
+        data={"username": "admin", "password": PASSWORD, "csrf_token": csrf},
+        headers={"Origin": "https://codexbridge.inovacaosistemas.com.br"},
+    )
+    assert login.status_code == 303
+    cookies = "\n".join(login.headers.get_list("set-cookie"))
+    assert "codexbridge_control=" in cookies and "Secure" in cookies and "HttpOnly" in cookies
+    assert "Path=/control" in cookies and "SameSite=lax" in cookies
+    assert "codexbridge_control_csrf=" in cookies and "HttpOnly" not in cookies.split("codexbridge_control_csrf=", 1)[1].split("\n", 1)[0]
+
+
 async def test_control_home_requires_a_credential(api) -> None:
     response = api.get("/control")
     assert response.status_code == 401
-    assert response.headers["www-authenticate"].startswith("Basic")
+    assert "Control session required" in response.text
 
 
 async def test_control_home_with_a_wrong_password_is_refused(api) -> None:
@@ -435,21 +475,11 @@ async def test_control_node_detail_mints_no_audit_event(api) -> None:
     assert len(after) == len(before)
 
 
-async def test_control_node_detail_embeds_a_real_bearer_token_for_its_own_fetch_calls(api) -> None:
-    """The page-scoped token is an ordinary row in the same table `/api/v1/**` reads.
-
-    Confirms the module docstring's claim literally: the token embedded in
-    the rendered page's `<script>` resolves to a live `oauth_access_tokens`
-    row, the same table `current_principal` (`gateway/app/api/auth.py`)
-    looks up for every `/api/v1/**` request.
-    """
+async def test_control_node_detail_does_not_embed_a_bearer_token(api) -> None:
     response = api.get("/control/nodes/E1", headers=basic("admin"))
     assert response.status_code == 200
-    token = response.text.split("const CB_TOKEN = ", 1)[1].split(";", 1)[0].strip('"')
-    async with api.factory() as session:
-        row = await store.get_oauth_access_token(session, token)
-    assert row is not None
-    assert row.user_id == "admin"
+    assert "CB_TOKEN" not in response.text
+    assert "Authorization: Bearer" not in response.text
 
 
 async def test_project_adopted_from_control_can_be_targeted_by_mcp_node_and_project(api) -> None:
@@ -468,11 +498,9 @@ async def test_project_adopted_from_control_can_be_targeted_by_mcp_node_and_proj
     )
     page = api.get("/control/nodes/E1", headers=basic("admin"))
     assert page.status_code == 200
-    token = page.text.split("const CB_TOKEN = ", 1)[1].split(";", 1)[0].strip('"')
-
     adopt = api.post(
-        "/api/v1/discovered-resources/candidate-1/adopt",
-        headers={"Authorization": f"Bearer {token}"},
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers=csrf_headers(api),
         json={
             "newProject": {"projectId": "adopted-project", "name": "Adopted Project"},
             "grantCapabilities": ["read"],
@@ -565,10 +593,5 @@ async def test_control_invite_renders_active_form_for_admin(api) -> None:
     assert response.status_code == 200
     assert "<form" in response.text
     assert "displayNameHint" in response.text
-    assert "CB_TOKEN" in response.text
+    assert "CB_TOKEN" not in response.text
     assert "scripts/enroll_node.py" in response.text
-    token = response.text.split("const CB_TOKEN = ", 1)[1].split(";", 1)[0].strip('"')
-    async with api.factory() as session:
-        row = await store.get_oauth_access_token(session, token)
-    assert row is not None
-    assert row.user_id == "admin"

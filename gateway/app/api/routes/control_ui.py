@@ -151,7 +151,7 @@ import json
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -159,14 +159,18 @@ from gateway.app.api import pagination, permissions
 from gateway.app.api.errors import ApiError
 from gateway.app.api.permissions import Action
 from gateway.app.api.routes.authorizations import _authorization_dto
+from gateway.app.api.routes import authorizations as authorizations_routes
 from gateway.app.api.routes.decisions import _decision_dto
+from gateway.app.api.routes import discovery as discovery_routes
+from gateway.app.api.routes import enrollment as enrollment_routes
+from gateway.app.api.routes import decisions as decisions_routes
 from gateway.app.api.routes.discovery import _discovered_resource_dto
 from gateway.app.api.routes.nodes import _node_dto
 from gateway.app.api.routes.projects import _batch_status_fields
 from gateway.app.api.routes.decisions import _decision_public_id
 from gateway.app.api import concurrency
 from gateway.app.core.config import settings
-from gateway.app.core.oauth import expires_in, generate_access_token
+from gateway.app.core.oauth import generate_access_token
 from gateway.app.core.users import AuthenticatedPrincipal, authenticate_async, lookup_user
 from gateway.app.api.auth import visible_projects
 from gateway.app.db.session import get_session
@@ -324,26 +328,99 @@ async def control_logout(
     return response
 
 
-async def _mint_page_token(session: AsyncSession, principal: AuthenticatedPrincipal) -> str:
-    """A fresh, ordinary Bearer token for one render's own `fetch()` calls.
+async def _control_write_principal(
+    request: Request, action: Action, csrf_token: str | None, session: AsyncSession,
+) -> AuthenticatedPrincipal:
+    _require_csrf(request, csrf_token)
+    return await _control_principal(request, action, session)
 
-    See the module docstring, "Authentication" -- same table, same scope cap,
-    as `POST /api/v1/auth/sign-in`. Commits: the token must be visible to the
-    very next request (this page's own `fetch()`, milliseconds later), and
-    this module holds no other reason to defer the commit.
-    """
-    token = generate_access_token()
-    scopes = sorted(set(principal.scopes) & settings.oauth_scopes())
-    await store.create_oauth_access_token(
-        session,
-        token=token,
-        client_id=CONTROL_CLIENT_ID,
-        user_id=principal.user_id,
-        scopes=scopes,
-        expires_at=expires_in(settings.oauth_access_token_ttl_seconds),
+
+@router.post("/api/discovered-resources/{resource_id}/adopt")
+async def control_adopt(
+    resource_id: str, payload: discovery_routes.AdoptDiscoveredResourceRequest,
+    request: Request, response: Response,
+    csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    principal = await _control_write_principal(
+        request, permissions.NODES_DISCOVERIES_DECIDE, csrf_token, session
     )
-    await session.commit()
-    return token
+    return await discovery_routes.adopt_discovered_resource(
+        resource_id, payload, response, idempotency_key, principal, session
+    )
+
+
+@router.post("/api/discovered-resources/{resource_id}/deny")
+async def control_deny(
+    resource_id: str, request: Request, response: Response,
+    csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    principal = await _control_write_principal(
+        request, permissions.NODES_DISCOVERIES_DECIDE, csrf_token, session
+    )
+    return await discovery_routes.deny_discovered_resource(
+        resource_id, response, idempotency_key, principal, session
+    )
+
+
+@router.post("/api/nodes/{node_id}/projects/{project_id}/authorize")
+async def control_authorize(
+    node_id: str, project_id: str, payload: authorizations_routes.AuthorizeNodeProjectRequest,
+    request: Request,
+    csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    principal = await _control_write_principal(
+        request, permissions.NODES_AUTHORIZATIONS_MANAGE, csrf_token, session
+    )
+    return await authorizations_routes.authorize_node_project(
+        node_id, project_id, payload, principal, session
+    )
+
+
+@router.post("/api/nodes/{node_id}/projects/{project_id}/revoke")
+async def control_revoke(
+    node_id: str, project_id: str, request: Request,
+    csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    principal = await _control_write_principal(
+        request, permissions.NODES_AUTHORIZATIONS_MANAGE, csrf_token, session
+    )
+    return await authorizations_routes.revoke_node_project(
+        node_id, project_id, principal, session
+    )
+
+
+@router.post("/api/nodes/invite", status_code=201)
+async def control_invite_api(
+    body: enrollment_routes.NodeInviteRequest, request: Request,
+    csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    principal = await _control_write_principal(request, permissions.NODES_INVITE, csrf_token, session)
+    return await enrollment_routes.invite_node(body, principal, session)
+
+
+@router.post("/api/decisions/{decision_id}/{outcome}")
+async def control_decision_api(
+    decision_id: str, outcome: str, body: dict, request: Request, response: Response,
+    csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    principal = await _control_write_principal(request, permissions.DECISIONS_DECIDE, csrf_token, session)
+    if outcome == "approve":
+        payload = decisions_routes.DecisionApproveRequest.model_validate(body)
+        return await decisions_routes.approve_decision(decision_id, payload, response, if_match, idempotency_key, principal, session)
+    if outcome == "reject":
+        payload = decisions_routes.DecisionRejectRequest.model_validate(body)
+        return await decisions_routes.reject_decision(decision_id, payload, response, if_match, idempotency_key, principal, session)
+    raise HTTPException(status_code=404, detail="Unknown decision outcome.")
 
 
 # ---------------------------------------------------------------------------
@@ -446,9 +523,10 @@ function reportError(id, err) {
   if (el) { el.textContent = err; }
 }
 async function callApi(path, body) {
+  const csrf = document.cookie.match(/(?:^|; )codexbridge_control_csrf=([^;]*)/);
   const resp = await fetch(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + CB_TOKEN },
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf ? decodeURIComponent(csrf[1]) : "" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await resp.json().catch(function () { return {}; });
@@ -476,7 +554,7 @@ document.querySelectorAll(".control-adopt").forEach(function (form) {
       return;
     }
     try {
-      await callApi("/api/v1/discovered-resources/" + encodeURIComponent(resourceId) + "/adopt", body);
+      await callApi("/control/api/discovered-resources/" + encodeURIComponent(resourceId) + "/adopt", body);
       location.reload();
     } catch (e) { form.dataset.busy = "false"; form.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); reportError("err-" + resourceId, e.message); }
   });
@@ -488,7 +566,7 @@ document.querySelectorAll(".control-deny").forEach(function (form) {
     form.dataset.busy = "true"; form.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
     const resourceId = form.dataset.resourceId;
     try {
-      await callApi("/api/v1/discovered-resources/" + encodeURIComponent(resourceId) + "/deny", undefined);
+      await callApi("/control/api/discovered-resources/" + encodeURIComponent(resourceId) + "/deny", undefined);
       location.reload();
     } catch (e) { form.dataset.busy = "false"; form.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); reportError("err-" + resourceId, e.message); }
   });
@@ -502,7 +580,7 @@ document.querySelectorAll(".control-grant").forEach(function (form) {
     const caps = Array.from(form.querySelectorAll("input[name=cap]:checked")).map(function (el) { return el.value; });
     try {
       await callApi(
-        "/api/v1/nodes/" + encodeURIComponent(CB_NODE_ID) + "/projects/" + encodeURIComponent(projectId) + "/authorize",
+        "/control/api/nodes/" + encodeURIComponent(CB_NODE_ID) + "/projects/" + encodeURIComponent(projectId) + "/authorize",
         { capabilities: caps }
       );
       location.reload();
@@ -517,7 +595,7 @@ document.querySelectorAll(".control-revoke").forEach(function (form) {
     const projectId = form.dataset.projectId;
     try {
       await callApi(
-        "/api/v1/nodes/" + encodeURIComponent(CB_NODE_ID) + "/projects/" + encodeURIComponent(projectId) + "/revoke",
+        "/control/api/nodes/" + encodeURIComponent(CB_NODE_ID) + "/projects/" + encodeURIComponent(projectId) + "/revoke",
         undefined
       );
       location.reload();
@@ -723,9 +801,10 @@ async function resolveDecision(form, outcome) {
   const reason = form.querySelector("textarea")?.value.trim() || "";
   const endpoint = form.dataset.endpoint.replace(/\/(approve|reject)$/, "/" + outcome);
   const body = outcome === "approve" ? { confirm: true, reason: reason || undefined } : { reason: reason || "Rejected by operator" };
+  const csrf = document.cookie.match(/(?:^|; )codexbridge_control_csrf=([^;]*)/);
   try {
     const response = await fetch(endpoint, { method: "POST", headers: {
-      "Content-Type": "application/json", "Authorization": "Bearer " + CB_TOKEN,
+      "Content-Type": "application/json", "X-CSRF-Token": csrf ? decodeURIComponent(csrf[1]) : "",
       "If-Match": form.dataset.etag, "Idempotency-Key": crypto.randomUUID()
     }, body: JSON.stringify(body) });
     const data = await response.json().catch(function () { return {}; });
@@ -752,20 +831,19 @@ async def control_decisions(
     projects = visible_projects(principal)
     rows = await store.list_decisions_page(session, project_ids=projects, decision_states=["pending"], limit=50)
     can_decide = permissions.is_allowed(principal, permissions.DECISIONS_DECIDE)
-    token = await _mint_page_token(session, principal) if can_decide and rows else ""
     rendered = []
     for row in rows[:50]:
         dto = _decision_dto(row)
         public_id = _decision_public_id(row)
         controls = ""
         if can_decide:
-            controls = f"""<form class=\"decision-action\" data-endpoint=\"/api/v1/decisions/{_e(public_id)}/approve\" data-outcome=\"approve\" data-etag=\"{_e(concurrency.etag_for(row.revision))}\">
+            controls = f"""<form class=\"decision-action\" data-endpoint=\"/control/api/decisions/{_e(public_id)}/approve\" data-outcome=\"approve\" data-etag=\"{_e(concurrency.etag_for(row.revision))}\">
             <textarea placeholder=\"Optional reason\"></textarea><button class=\"primary\" type=\"submit\">Approve</button><button class=\"danger\" type=\"button\" onclick=\"this.form.dataset.outcome='reject'; this.form.requestSubmit()\">Reject</button><span class=\"error\"></span></form>"""
         else:
             controls = '<span class="muted">Read-only: decisions.decide required.</span>'
         rendered.append(f"""<tr><td><code>{_e(public_id)}</code><br><span class=\"muted\">{_e(dto.get('decisionType'))}</span></td>
         <td><code>{_e(dto.get('projectId'))}</code></td><td>{_e(dto.get('request'))}</td><td>{_e(dto.get('risk'))}</td><td>{controls}</td></tr>""")
-    script = f"<script>const CB_TOKEN = {json.dumps(token)}; {_DECISION_JS}</script>" if token else ""
+    script = f"<script>{_DECISION_JS}</script>" if can_decide and rows else ""
     body = f"""<h1>Decisions</h1><p class=\"hint\">{len(rows)} pending decision(s). Approval and rejection are audited by the Gateway; the visible revision prevents stale actions.</p>
     <div class=\"panel\"><table><thead><tr><th>Decision</th><th>Project</th><th>Request</th><th>Risk</th><th>Action</th></tr></thead>
     <tbody>{''.join(rendered) or '<tr><td colspan=5>No pending decisions.</td></tr>'}</tbody></table></div>{script}"""
@@ -944,8 +1022,6 @@ async def control_node_detail(
     can_manage_auth = permissions.is_allowed(principal, permissions.NODES_AUTHORIZATIONS_MANAGE)
 
     token = ""
-    if can_decide or can_manage_auth:
-        token = await _mint_page_token(session, principal)
 
     candidates_section = ""
     if can_view_candidates:
@@ -1017,7 +1093,7 @@ async def control_node_detail(
         )
 
     script = ""
-    if token:
+    if can_decide or can_manage_auth:
         # `json.dumps`, not Python's `!r`: `token` is server-generated and
         # already URL-safe, but `node_id` is operator-chosen text with no
         # character allowlist (see `_candidate_row`'s docstring) -- `json.
@@ -1025,7 +1101,6 @@ async def control_node_detail(
         # correctly-escaped JS string literal for either.
         script = (
             "<script>\n"
-            f"const CB_TOKEN = {json.dumps(token)};\n"
             f"const CB_NODE_ID = {json.dumps(node_id)};\n"
             f"{_CONTROL_JS}\n"
             "</script>"
@@ -1063,12 +1138,10 @@ async def control_invite(
 """
         return _page("CodexBridge Control · Invite a node", body, active="nodes")
 
-    token = await _mint_page_token(session, principal)
     gateway_url = settings.public_base_url.rstrip("/")
 
     script = f"""
     <script>
-    const CB_TOKEN = {json.dumps(token)};
     const CB_GATEWAY_URL = {json.dumps(gateway_url)};
     document.getElementById("invite-form").addEventListener("submit", async function (evt) {{
       evt.preventDefault();
@@ -1078,10 +1151,11 @@ async def control_invite(
       resultEl.style.display = "none";
       const hint = document.getElementById("displayNameHint").value.trim();
       try {{
-        const resp = await fetch("/api/v1/nodes/invite", {{
+        const csrf = document.cookie.match(/(?:^|; )codexbridge_control_csrf=([^;]*)/);
+        const resp = await fetch("/control/api/nodes/invite", {{
           method: "POST",
           headers: {{
-            "Authorization": "Bearer " + CB_TOKEN,
+            "X-CSRF-Token": csrf ? decodeURIComponent(csrf[1]) : "",
             "Content-Type": "application/json"
           }},
           body: JSON.stringify({{ displayNameHint: hint || undefined }})
