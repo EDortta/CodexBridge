@@ -247,7 +247,15 @@ async def grant(factory, *, node_id: str = "E1", project_id: str, capabilities: 
 
 
 def csrf_headers(api) -> dict[str, str]:
-    return {"X-CSRF-Token": api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE)}
+    # A browser supplies Origin on fetch() automatically. TestClient does not,
+    # so include it explicitly; the control API must keep rejecting requests
+    # with a valid token from a different origin.
+    from gateway.app.core.config import settings
+
+    return {
+        "Origin": settings.public_base_url,
+        "X-CSRF-Token": api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -263,12 +271,16 @@ async def test_control_login_sets_scoped_secure_session_and_csrf_cookies(api) ->
         "/control/login",
         data={"username": "admin", "password": PASSWORD, "csrf_token": csrf},
         headers={"Origin": "https://codexbridge.inovacaosistemas.com.br"},
+        follow_redirects=False,
     )
-    assert login.status_code == 303
+    assert login.status_code == 303, login.text
+    assert login.headers["location"] == "/control", login.text
     cookies = "\n".join(login.headers.get_list("set-cookie"))
-    assert "codexbridge_control=" in cookies and "Secure" in cookies and "HttpOnly" in cookies
-    assert "Path=/control" in cookies and "SameSite=lax" in cookies
-    assert "codexbridge_control_csrf=" in cookies and "HttpOnly" not in cookies.split("codexbridge_control_csrf=", 1)[1].split("\n", 1)[0]
+    assert "codexbridge_control=" in cookies and "Secure" in cookies and "HttpOnly" in cookies, login.text
+    assert "Path=/control" in cookies and "SameSite=lax" in cookies, login.text
+    assert "codexbridge_control_csrf=" in cookies and "HttpOnly" not in cookies.split("codexbridge_control_csrf=", 1)[1].split("\n", 1)[0], login.text
+    authenticated = api.get("/control", follow_redirects=False)
+    assert authenticated.status_code == 200, authenticated.text
 
 
 async def test_control_home_requires_a_credential(api) -> None:
@@ -506,8 +518,8 @@ async def test_project_adopted_from_control_can_be_targeted_by_mcp_node_and_proj
             "grantCapabilities": ["read"],
         },
     )
-    assert adopt.status_code == 200
-    assert adopt.json()["state"] == "authorized"
+    assert adopt.status_code == 200, adopt.text
+    assert adopt.json()["state"] == "authorized", adopt.text
 
     async with api.factory() as session:
         binding = (
@@ -555,6 +567,49 @@ async def test_project_adopted_from_control_can_be_targeted_by_mcp_node_and_proj
         task = await store.get_task(session, payload["task_id"])
         assert task.mode == "analyze"
         assert task.executor_id == "E1"
+
+
+async def test_control_write_rejects_missing_invalid_and_cross_origin_csrf(api) -> None:
+    await seed_resource(api.factory, resource_id="candidate-1")
+    api.get("/control", headers=basic("admin"))
+    token = api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE)
+    payload = {"projectId": "adopted-project", "grantCapabilities": ["read"]}
+
+    missing = api.post(
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers={"Origin": "https://codexbridge.inovacaosistemas.com.br"},
+        json=payload,
+    )
+    assert missing.status_code == 403, missing.text
+
+    invalid = api.post(
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers={
+            "Origin": "https://codexbridge.inovacaosistemas.com.br",
+            "X-CSRF-Token": "not-the-cookie",
+        },
+        json=payload,
+    )
+    assert invalid.status_code == 403, invalid.text
+
+    cross_origin = api.post(
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers={"Origin": "https://evil.example", "X-CSRF-Token": token},
+        json=payload,
+    )
+    assert cross_origin.status_code == 403, cross_origin.text
+
+
+async def test_control_write_rejects_a_session_without_decision_scope(api) -> None:
+    await seed_resource(api.factory, resource_id="candidate-1")
+    page = api.get("/control", headers=basic("alice"))
+    assert page.status_code == 403, page.text
+    response = api.post(
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers=csrf_headers(api),
+        json={"projectId": "adopted-project", "grantCapabilities": ["read"]},
+    )
+    assert response.status_code == 403, response.text
 
 
 # ---------------------------------------------------------------------------
