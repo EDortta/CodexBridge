@@ -149,7 +149,10 @@ def stage(job: dict, release: dict | None = None) -> None:
     local_manifest.write_text(json.dumps({
         "schema": 1, "target": "frida", "profile": manifest["profile"],
         "commit": job["commit"], "files": manifest["files"],
-        **({"runtime_sha256": manifest["runtime_sha256"]} if release is not None else {}),
+        **({key: manifest[key] for key in (
+            "runtime_sha256", "base_commit", "release_commit", "migration",
+            "schema_ledger", "database_backup", "remote_preflight",
+        ) if key in manifest} if release is not None else {}),
     }, sort_keys=True))
     with tempfile.TemporaryDirectory(prefix="gw-bundle-") as scratch:
         root = Path(scratch)
@@ -226,6 +229,9 @@ def fetch_receipt(job: dict) -> dict | None:
         "preflight_unhealthy", "backup_exists", "apply_failed",
         "restart_failed", "post_apply_unhealthy", "rollback_failed",
         "invalid_stage", "invalid_target", "deploy_locked", "fatal_error",
+        "stop_failed", "backup_failed", "migration_failed", "unsupported_database",
+        "database_not_absolute", "database_missing", "database_integrity_failed",
+        "backup_integrity_failed",
     }:
         raise ValueError("invalid_remote_reason")
     return {key: data[key] for key in ("id", "status", "rollback", "healthy", "reason")}

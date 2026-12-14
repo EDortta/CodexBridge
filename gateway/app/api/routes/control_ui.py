@@ -150,6 +150,7 @@ import hmac
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -201,14 +202,37 @@ CANDIDATES_PAGE_SIZE = 20
 
 
 def _csrf_origin_is_same_origin(request: Request) -> bool:
-    """Accept the browser origin/referer understood by the configured proxy."""
-    expected = settings.public_base_url.rstrip("/")
+    """Accept only the exact, explicitly configured externally visible origin."""
+    configured = settings.control_origin_url or settings.public_base_url
+    expected = urlsplit(configured)
+    if (expected.scheme not in {"http", "https"} or not expected.hostname
+            or expected.username is not None or expected.password is not None
+            or expected.path not in {"", "/"} or expected.query or expected.fragment):
+        return False
+
+    def exact_origin(value: str | None) -> bool:
+        if not value:
+            return False
+        parsed = urlsplit(value)
+        if (parsed.scheme != expected.scheme or parsed.hostname != expected.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+            return False
+        # urlsplit.port raises on malformed/non-numeric ports. Default ports
+        # are normalized only when both sides omit/use the scheme default;
+        # an explicitly configured :8443 must match :8443 exactly.
+        try:
+            return parsed.port == expected.port
+        except ValueError:
+            return False
+
     origin = request.headers.get("origin")
     if origin:
-        return origin.rstrip("/") == expected
+        return exact_origin(origin)
     referer = request.headers.get("referer")
     if referer:
-        return referer.startswith(expected + "/") or referer == expected
+        parsed = urlsplit(referer)
+        return exact_origin(parsed._replace(path="", query="", fragment="").geturl())
     return False
 
 
@@ -220,10 +244,10 @@ def _require_csrf(request: Request, supplied: str | None) -> None:
         raise HTTPException(status_code=403, detail="Invalid request origin.")
 
 
-def _set_csrf_cookie(response: Response, token: str) -> None:
+def _set_csrf_cookie(response: Response, token: str, *, max_age: int = 900) -> None:
     response.set_cookie(
         CONTROL_CSRF_COOKIE, token, secure=True, httponly=False,
-        samesite="lax", path="/control", max_age=900,
+        samesite="lax", path="/control", max_age=max_age,
     )
 
 
@@ -309,7 +333,10 @@ async def control_login(
     )
     redirect = RedirectResponse("/control", status_code=303, headers={"Cache-Control": "no-store"})
     _set_session_cookie(redirect, token, settings.control_session_absolute_ttl_seconds)
-    _set_csrf_cookie(redirect, secrets.token_urlsafe(32))
+    _set_csrf_cookie(
+        redirect, secrets.token_urlsafe(32),
+        max_age=settings.control_session_absolute_ttl_seconds,
+    )
     return redirect
 
 
@@ -791,7 +818,7 @@ async def control_projects(
     return _page("CodexBridge Control · Projects", body, active="projects")
 
 
-_DECISION_JS = """
+_DECISION_JS = r"""
 async function resolveDecision(form, outcome) {
   if (form.dataset.busy === "true") return;
   const question = outcome === "approve" ? "Approve this mission?" : "Reject this mission?";

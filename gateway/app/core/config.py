@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     # Development sets `CODEX_BRIDGE_USER_REGISTRY_FILE` like production does.
     user_registry_file: str = "/etc/codex-bridge/users.json"
     public_base_url: str = "https://codexbridge.inovacaosistemas.com.br"
+    # Browser CSRF checks use this explicit externally visible Control origin.
+    # It is intentionally separate from public_base_url: OAuth issuer and
+    # redirects keep their existing canonical URL when Control is exposed on a
+    # non-default port (for example https://host:8443).
+    control_origin_url: str | None = None
     mcp_auth_mode: str = "bearer"
     mcp_bearer_token: str = Field(default="change-me")
     mcp_bearer_tokens: str | None = None

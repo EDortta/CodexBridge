@@ -71,6 +71,64 @@ def test_worker_deploy_and_idempotency(simulated, monkeypatch):
     assert worker.apply(stage)["status"] == "already_current"
 
 
+def test_schema_migration_runs_after_staged_migration_is_installed(tmp_path, monkeypatch):
+    stage = tmp_path / "stage" / "gw-20261127T150000Z-1234abcd"
+    stage.mkdir(parents=True)
+    root = tmp_path / "root"
+    (root / "gateway/app/services").mkdir(parents=True)
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    gateway_name = "gateway/app/services/store.py"
+    migration_name = "migrations/0025_control_sessions.sql"
+    old_gateway = b"old\n"
+    new_gateway = b"new\n"
+    migration = b"create table control_sessions;\n"
+    (root / gateway_name).write_bytes(old_gateway)
+    (stage / gateway_name).parent.mkdir(parents=True)
+    (stage / gateway_name).write_bytes(new_gateway)
+    (stage / migration_name).parent.mkdir(parents=True)
+    (stage / migration_name).write_bytes(migration)
+    files = [
+        {"path": gateway_name, "previous_sha256": checksum(old_gateway),
+         "target_sha256": checksum(new_gateway)},
+        {"path": migration_name, "operation": "create", "previous_sha256": None,
+         "target_sha256": checksum(migration)},
+    ]
+    (stage / "manifest.json").write_text(json.dumps({
+        "schema": 1, "target": "frida", "profile": worker.SCHEMA_PROFILE,
+        "commit": "abc", "files": files,
+        "runtime_sha256": {gateway_name: checksum(new_gateway)},
+        "base_commit": "a" * 40, "release_commit": "b" * 40,
+        "migration": migration_name, "schema_ledger": "schema_migrations",
+        "database_backup": "sqlite-online-backup-after-gateway-stop",
+        "remote_preflight": "exact-release-hashes+health+schema-ledger+exclusive-writer",
+    }))
+    monkeypatch.setattr(worker, "DEST", root)
+    monkeypatch.setattr(worker, "BACKUPS", backups)
+    monkeypatch.setattr(worker, "validate", lambda _stage: (files, "abc"))
+    monkeypatch.setattr(worker, "health", lambda: True)
+    monkeypatch.setattr(worker, "ready", lambda *args: True)
+    monkeypatch.setattr(worker, "stop_gateway", lambda: True)
+    monkeypatch.setattr(worker, "start_gateway", lambda: True)
+    monkeypatch.setattr(worker, "backup_database", lambda _path: None)
+    installed = []
+
+    def fake_install(source, destination, _marker, *, create=False):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(source.read_bytes())
+        installed.append(destination.relative_to(root).as_posix())
+
+    monkeypatch.setattr(worker, "install", fake_install)
+
+    def assert_migration_is_installed():
+        assert (root / migration_name).is_file()
+
+    monkeypatch.setattr(worker, "apply_control_migration", assert_migration_is_installed)
+    receipt = worker.apply(stage)
+    assert receipt["status"] == "deployed"
+    assert installed == [gateway_name, migration_name]
+
+
 def test_worker_rolls_back_after_failed_health(simulated, monkeypatch):
     stage, root, backups, files, old, new = simulated
     monkeypatch.setattr(worker, "restart", lambda: True)

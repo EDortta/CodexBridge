@@ -279,8 +279,46 @@ async def test_control_login_sets_scoped_secure_session_and_csrf_cookies(api) ->
     assert "codexbridge_control=" in cookies and "Secure" in cookies and "HttpOnly" in cookies, login.text
     assert "Path=/control" in cookies and "SameSite=lax" in cookies, login.text
     assert "codexbridge_control_csrf=" in cookies and "HttpOnly" not in cookies.split("codexbridge_control_csrf=", 1)[1].split("\n", 1)[0], login.text
+    assert "Max-Age=28800" in cookies, login.text
     authenticated = api.get("/control", follow_redirects=False)
     assert authenticated.status_code == 200, authenticated.text
+
+
+async def test_control_login_derives_password_once_then_navigation_reuses_session(api, monkeypatch) -> None:
+    calls = 0
+    original = control_ui_routes.authenticate_async
+
+    async def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(control_ui_routes, "authenticate_async", counted)
+    form = api.get("/control/login")
+    csrf = form.text.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    login = api.post(
+        "/control/login",
+        data={"username": "admin", "password": PASSWORD, "csrf_token": csrf},
+        headers={"Origin": "https://codexbridge.inovacaosistemas.com.br"},
+        follow_redirects=False,
+    )
+    assert login.status_code == 303
+    assert api.get("/control").status_code == 200
+    assert api.get("/control/nodes").status_code == 200
+    assert calls == 1
+
+
+async def test_control_session_logout_revokes_reusable_session(api) -> None:
+    api.get("/control", headers=basic("admin"))
+    token = api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE)
+    logout = api.post(
+        "/control/logout",
+        data={"csrf_token": token},
+        headers={"Origin": "https://codexbridge.inovacaosistemas.com.br"},
+        follow_redirects=False,
+    )
+    assert logout.status_code == 303
+    assert api.get("/control").status_code == 401
 
 
 async def test_control_home_requires_a_credential(api) -> None:
@@ -598,6 +636,27 @@ async def test_control_write_rejects_missing_invalid_and_cross_origin_csrf(api) 
         json=payload,
     )
     assert cross_origin.status_code == 403, cross_origin.text
+
+
+async def test_control_origin_explicit_port_is_exact_and_does_not_change_public_base_url(api, monkeypatch) -> None:
+    from gateway.app.core.config import settings
+
+    monkeypatch.setattr(settings, "control_origin_url", "https://control.example:8443")
+    api.get("/control", headers=basic("admin"))
+    token = api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE)
+    payload = {"projectId": "adopted-project", "grantCapabilities": ["read"]}
+    allowed = api.post(
+        "/control/api/discovered-resources/missing/adopt", json=payload,
+        headers={"Origin": "https://control.example:8443", "X-CSRF-Token": token},
+    )
+    assert allowed.status_code != 403 or "Invalid request origin" not in allowed.text
+    for origin in ("https://control.example", "https://control.example:443", "https://evil.example:8443"):
+        rejected = api.post(
+            "/control/api/discovered-resources/missing/adopt", json=payload,
+            headers={"Origin": origin, "X-CSRF-Token": token},
+        )
+        assert rejected.status_code == 403
+    assert settings.public_base_url == "https://codexbridge.inovacaosistemas.com.br"
 
 
 async def test_control_write_rejects_a_session_without_decision_scope(api) -> None:

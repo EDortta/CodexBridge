@@ -29,6 +29,19 @@ def run(db: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def test_selective_migration_fails_closed_when_another_migration_is_pending(tmp_path: Path) -> None:
+    db = tmp_path / "selective.db"
+    result = run(db, "--only", "0025_control_sessions.sql", "--require-only")
+    assert result.returncode == 2
+    assert "other migrations are pending" in result.stderr
+
+
+def test_selective_migration_rejects_unknown_name(tmp_path: Path) -> None:
+    result = run(tmp_path / "selective.db", "--only", "9999_unknown.sql", "--require-only")
+    assert result.returncode == 1
+    assert "No such migration" in result.stderr
+
+
 @pytest.fixture
 def legacy_db(tmp_path: Path) -> Path:
     """A database as `create_all` would have left it before issue #12.

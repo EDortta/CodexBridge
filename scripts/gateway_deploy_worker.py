@@ -19,9 +19,13 @@ import subprocess
 import sys
 import time
 import urllib.request
+import sqlite3
+from urllib.parse import unquote
 
 DEST = Path("/opt/codex-bridge")
 BACKUPS = Path("/var/backups/codexbridge")
+SCHEMA_PROFILE = "schema-additive-0025"
+CONTROL_MIGRATION = "migrations/0025_control_sessions.sql"
 IDENT = re.compile(r"^gw-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$")
 HEX = re.compile(r"^[a-f0-9]{64}$")
 
@@ -70,6 +74,65 @@ def restart() -> bool:
         return False
 
 
+def stop_gateway() -> bool:
+    try:
+        return subprocess.run(["systemctl", "stop", "codex-bridge-gateway"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=35, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def start_gateway() -> bool:
+    try:
+        return subprocess.run(["systemctl", "start", "codex-bridge-gateway"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=35, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def database_path() -> Path:
+    env = Path("/etc/codex-bridge/env")
+    value = next((line.split("=", 1)[1].strip() for line in env.read_text().splitlines()
+                  if line.startswith("CODEX_BRIDGE_DATABASE_URL=")), "")
+    if not value.startswith("sqlite"):
+        raise ValueError("unsupported_database")
+    raw = value.split("///", 1)[-1]
+    if not raw.startswith("/"):
+        raise ValueError("database_not_absolute")
+    path = Path(unquote(raw))
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("database_missing")
+    return path
+
+
+def backup_database(destination: Path) -> None:
+    source_path = database_path()
+    source = sqlite3.connect(f"file:{source_path}?mode=ro", uri=True, timeout=5)
+    target = sqlite3.connect(destination, timeout=5)
+    try:
+        if source.execute("pragma quick_check").fetchone()[0] != "ok":
+            raise ValueError("database_integrity_failed")
+        source.backup(target, pages=256, sleep=0.1)
+        if target.execute("pragma integrity_check").fetchone()[0] != "ok":
+            raise ValueError("backup_integrity_failed")
+    finally:
+        target.close()
+        source.close()
+
+
+def apply_control_migration() -> None:
+    result = subprocess.run(
+        [sys.executable, str(DEST / "scripts/apply_migrations.py"),
+         "--database-url", "sqlite:///" + str(database_path()),
+         "--only", "0025_control_sessions.sql", "--require-only"],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("migration_failed")
+
+
 def journal_local(backup: Path) -> None:
     try:
         output = subprocess.run(
@@ -95,10 +158,25 @@ def validate(stage: Path) -> tuple[list[dict], str]:
     if manifest_path.is_symlink():
         raise ValueError("invalid_manifest")
     manifest = json.loads(manifest_path.read_text())
-    if (manifest.get("schema") != 1 or manifest.get("profile") not in ("code-only", "ref-code-only")
+    profile = manifest.get("profile")
+    if (manifest.get("schema") != 1 or profile not in ("code-only", "ref-code-only", SCHEMA_PROFILE)
             or manifest.get("target") != "frida"):
         raise ValueError("invalid_manifest")
-    generic = manifest.get("profile") == "ref-code-only"
+    schema_profile = profile == SCHEMA_PROFILE
+    generic = profile == "ref-code-only"
+    if schema_profile:
+        required = {"schema", "target", "profile", "commit", "files", "runtime_sha256",
+                    "base_commit", "release_commit", "migration", "schema_ledger",
+                    "database_backup", "remote_preflight"}
+        if set(manifest) != required or manifest["migration"] != CONTROL_MIGRATION:
+            raise ValueError("invalid_manifest")
+        if (not re.fullmatch(r"[0-9a-f]{40}", manifest["base_commit"])
+                or not re.fullmatch(r"[0-9a-f]{40}", manifest["release_commit"])):
+            raise ValueError("invalid_manifest")
+        if manifest["schema_ledger"] != "schema_migrations" or manifest["database_backup"] != "sqlite-online-backup-after-gateway-stop":
+            raise ValueError("invalid_manifest")
+        if manifest["remote_preflight"] != "exact-release-hashes+health+schema-ledger+exclusive-writer":
+            raise ValueError("invalid_manifest")
     entries = manifest.get("files")
     if not isinstance(entries, list) or not entries or len(entries) > (500 if generic else 25):
         raise ValueError("invalid_manifest")
@@ -118,7 +196,10 @@ def validate(stage: Path) -> tuple[list[dict], str]:
         name = entry["path"]
         if (not isinstance(name, str) or name in names
                 or (generic and not re.fullmatch(r"(?:gateway|shared)/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.py", name))
-                or (not generic and (not name.startswith("gateway/") or ".." in Path(name).parts))):
+                or (schema_profile and name not in {CONTROL_MIGRATION} and
+                    (not name.startswith("gateway/") or ".." in Path(name).parts))
+                or (not generic and not schema_profile and
+                    (not name.startswith("gateway/") or ".." in Path(name).parts))):
             raise ValueError("invalid_manifest")
         names.add(name)
         if (not isinstance(entry["target_sha256"], str) or not HEX.fullmatch(entry["target_sha256"])
@@ -134,7 +215,9 @@ def validate(stage: Path) -> tuple[list[dict], str]:
                 parent.resolve(strict=True) != parent or destination.is_symlink()):
             raise ValueError("invalid_target")
         if operation == "create":
-            if not generic and name != "gateway/app/services/task_error_codes.py":
+            if not generic and not schema_profile and name != "gateway/app/services/task_error_codes.py":
+                raise ValueError("invalid_target")
+            if schema_profile and name != CONTROL_MIGRATION:
                 raise ValueError("invalid_target")
             if destination.exists() and (not generic or not destination.is_file()
                                          or digest(destination) != entry["target_sha256"]):
@@ -151,6 +234,17 @@ def validate(stage: Path) -> tuple[list[dict], str]:
                        or not isinstance(checksum, str) or not HEX.fullmatch(checksum)
                        for name, checksum in inventory.items())
                 or any(inventory.get(e["path"]) != e["target_sha256"] for e in entries)):
+            raise ValueError("invalid_manifest")
+    if schema_profile and sum(e["path"] == CONTROL_MIGRATION for e in entries) != 1:
+        raise ValueError("invalid_manifest")
+    if schema_profile:
+        inventory = manifest.get("runtime_sha256")
+        if (not isinstance(inventory, dict) or not inventory
+                or any(not isinstance(name, str) or not isinstance(checksum, str)
+                       or not HEX.fullmatch(checksum)
+                       for name, checksum in inventory.items())
+                or any(inventory.get(e["path"]) != e["target_sha256"]
+                       for e in entries if e["path"].startswith("gateway/"))):
             raise ValueError("invalid_manifest")
     return entries, manifest.get("commit", "")
 
@@ -205,7 +299,9 @@ def apply(stage: Path) -> dict:
     try:
         entries, _commit = validate(stage)
         manifest_file = stage / "manifest.json"
-        inventory = (json.loads(manifest_file.read_text()).get("runtime_sha256", {})
+        manifest = json.loads(manifest_file.read_text())
+        schema_profile = manifest.get("profile") == SCHEMA_PROFILE
+        inventory = (manifest.get("runtime_sha256", {})
                      if manifest_file.is_file() else {})
     except (OSError, ValueError, json.JSONDecodeError, SyntaxError):
         receipt["reason"] = "invalid_manifest"
@@ -235,6 +331,18 @@ def apply(stage: Path) -> dict:
         receipt["reason"] = "backup_exists"
         return receipt
     backup.mkdir(parents=True, mode=0o700)
+    stopped = False
+    if schema_profile:
+        if not stop_gateway():
+            receipt["reason"] = "stop_failed"
+            return receipt
+        stopped = True
+        try:
+            backup_database(backup / "database.sqlite3")
+        except Exception:
+            start_gateway()
+            receipt["reason"] = "backup_failed"
+            return receipt
     for e in entries:
         source = DEST / e["path"]
         target_backup = backup / e["path"]
@@ -247,7 +355,13 @@ def apply(stage: Path) -> dict:
             install(stage / e["path"], DEST / e["path"], ident,
                     create=e.get("operation") == "create")
             changed.append(e)
-        if not restart():
+        if schema_profile:
+            # The migration file is one of the staged entries and must be
+            # installed before the selective runner can find it.
+            apply_control_migration()
+            if not start_gateway():
+                raise RuntimeError("restart_failed")
+        elif not restart():
             raise RuntimeError("restart_failed")
         if not ready():
             raise RuntimeError("post_apply_unhealthy")
@@ -293,7 +407,7 @@ def apply(stage: Path) -> dict:
                     None if e.get("operation") == "create" and not (DEST / e["path"]).exists()
                     else digest(DEST / e["path"]) for e in entries
                 ] == previous
-                if restored and restart() and ready():
+                if restored and ((start_gateway() if schema_profile and stopped else restart())) and ready():
                     receipt.update(rollback="success", healthy=True)
                 else:
                     receipt.update(rollback="failed", healthy=False)
