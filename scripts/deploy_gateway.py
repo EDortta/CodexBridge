@@ -38,6 +38,7 @@ GATEWAY_ROOT = "/opt/codex-bridge"
 SOURCE_ROOT = Path("gateway")
 MANIFEST_FILE = ROOT / "deploy/gateway-release.json"
 RUNNER_FILE = ROOT / "scripts/gateway_deploy_worker.py"
+MIGRATION_RUNNER = "scripts/apply_migrations.py"
 ID_RE = re.compile(r"^gw-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$")
 SHA_RE = re.compile(r"^[a-f0-9]{64}$")
 
@@ -151,6 +152,7 @@ def stage(job: dict, release: dict | None = None) -> None:
         "commit": job["commit"], "files": manifest["files"],
         **({key: manifest[key] for key in (
             "runtime_sha256", "base_commit", "release_commit", "migration",
+            "migration_runner", "migration_runner_sha256",
             "schema_ledger", "database_backup", "remote_preflight",
         ) if key in manifest} if release is not None else {}),
     }, sort_keys=True))
@@ -168,11 +170,20 @@ def stage(job: dict, release: dict | None = None) -> None:
                 if sha(raw) != item["target_sha256"]:
                     raise ValueError("source_sha_mismatch")
                 dest.write_bytes(raw)
+        if manifest.get("profile") == "schema-additive-0025":
+            runner = root / MIGRATION_RUNNER
+            runner.parent.mkdir(parents=True, exist_ok=True)
+            raw = subprocess.check_output(["git", "-C", str(ROOT), "show", f"{job['commit']}:{MIGRATION_RUNNER}"])
+            if sha(raw) != manifest["migration_runner_sha256"]:
+                raise ValueError("migration_runner_mismatch")
+            runner.write_bytes(raw)
         check = ssh("mkdir -p ~/" + location + " && chmod 700 ~/" + location)
         if check.returncode != 0:
             raise RuntimeError("stage_ssh_failure")
         files = [root / "worker.py", root / "manifest.json"]
         files.extend(root / x["path"] for x in manifest["files"])
+        if manifest.get("profile") == "schema-additive-0025":
+            files.append(root / MIGRATION_RUNNER)
         for source in files:
             path = source.relative_to(root).as_posix()
             parent = "/".join(path.split("/")[:-1])
@@ -232,6 +243,8 @@ def fetch_receipt(job: dict) -> dict | None:
         "stop_failed", "backup_failed", "migration_failed", "unsupported_database",
         "database_not_absolute", "database_missing", "database_integrity_failed",
         "backup_integrity_failed",
+        "migration_runner_missing", "migration_environment_missing",
+        "database_restore_failed", "rollback_service_stop_failed",
     }:
         raise ValueError("invalid_remote_reason")
     return {key: data[key] for key in ("id", "status", "rollback", "healthy", "reason")}

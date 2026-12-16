@@ -229,6 +229,8 @@ def schema_gateway_plan(base: str, desired: str, before: dict, after: dict) -> d
     """Build the sole additive schema release, without broadening code-only."""
     old, new = hashes(base, before), hashes(desired, after)
     migration = bytes_at(desired, CONTROL_MIGRATION)
+    runner = bytes_at(desired, "scripts/apply_migrations.py")
+    compile(runner, "scripts/apply_migrations.py", "exec")
     remote_names = sorted(set(new) | {CONTROL_MIGRATION})
     command = "/usr/bin/python3 -c " + shlex.quote(REMOTE_SCHEMA_READ) + " " + shlex.quote(json.dumps(remote_names))
     observed = privileged_schema_read(command)
@@ -258,6 +260,8 @@ def schema_gateway_plan(base: str, desired: str, before: dict, after: dict) -> d
         "schema": 1, "target": "frida", "profile": SCHEMA_PROFILE,
         "base_commit": base, "release_commit": desired,
         "migration": CONTROL_MIGRATION, "schema_ledger": "schema_migrations",
+        "migration_runner": "scripts/apply_migrations.py",
+        "migration_runner_sha256": agent.sha(runner),
         "database_backup": "sqlite-online-backup-after-gateway-stop",
         "remote_preflight": "exact-release-hashes+health+schema-ledger+exclusive-writer",
         "files": entries, "runtime_sha256": new,

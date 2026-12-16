@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +26,7 @@ def simulated(tmp_path, monkeypatch):
     stage.mkdir(parents=True)
     root = tmp_path / "opt" / "codex-bridge"
     (root / "gateway/app/services").mkdir(parents=True)
+    (root / "migrations").mkdir(parents=True)
     backups = tmp_path / "backups"
     backups.mkdir()
     old = (b"variable = 1\n", b"variable = 2\n")
@@ -120,13 +123,106 @@ def test_schema_migration_runs_after_staged_migration_is_installed(tmp_path, mon
 
     monkeypatch.setattr(worker, "install", fake_install)
 
-    def assert_migration_is_installed():
+    def assert_migration_is_installed(_stage):
         assert (root / migration_name).is_file()
 
     monkeypatch.setattr(worker, "apply_control_migration", assert_migration_is_installed)
     receipt = worker.apply(stage)
     assert receipt["status"] == "deployed"
     assert installed == [gateway_name, migration_name]
+
+
+def test_schema_bundle_is_real_end_to_end_with_sqlite_and_runner(tmp_path, monkeypatch):
+    """The schema profile exercises the real manifest, SQL and runner together."""
+    stage = tmp_path / "home" / "esteban" / "codexbridge-staging" / "gw-20261216T160950Z-2aec819c"
+    stage.mkdir(parents=True)
+    root = tmp_path / "opt" / "codex-bridge"
+    (root / "gateway/app/services").mkdir(parents=True)
+    (root / "migrations").mkdir(parents=True)
+    (root / ".venv/bin").mkdir(parents=True)
+    (root / ".venv/bin/python").symlink_to(sys.executable)
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    database = tmp_path / "gateway.sqlite3"
+    connection = sqlite3.connect(database)
+    connection.executescript(
+        "create table schema_migrations (filename varchar(255) primary key, applied_at timestamp not null);"
+        "insert into schema_migrations values ('0001_init.sql', '2026-01-01');"
+        "create table legacy_data (id integer primary key, value text);"
+        "insert into legacy_data values (1, 'preserved');"
+    )
+    connection.commit()
+    connection.close()
+
+    gateway_name = "gateway/app/services/store.py"
+    old_gateway = b"value = 1\n"
+    new_gateway = b"value = 2\n"
+    migration_name = "migrations/0025_control_sessions.sql"
+    runner_name = "scripts/apply_migrations.py"
+    (root / gateway_name).write_bytes(old_gateway)
+    (stage / gateway_name).parent.mkdir(parents=True)
+    (stage / gateway_name).write_bytes(new_gateway)
+    (stage / migration_name).parent.mkdir(parents=True)
+    (stage / migration_name).write_bytes((Path(__file__).parents[2] / migration_name).read_bytes())
+    (stage / runner_name).parent.mkdir(parents=True)
+    (stage / runner_name).write_bytes((Path(__file__).parents[2] / runner_name).read_bytes())
+    files = [
+        {"path": gateway_name, "previous_sha256": checksum(old_gateway),
+         "target_sha256": checksum(new_gateway)},
+        {"path": migration_name, "operation": "create", "previous_sha256": None,
+         "target_sha256": checksum((stage / migration_name).read_bytes())},
+    ]
+    (stage / "manifest.json").write_text(json.dumps({
+        "schema": 1, "target": "frida", "profile": worker.SCHEMA_PROFILE,
+        "commit": "c" * 40, "files": files,
+        "runtime_sha256": {gateway_name: checksum(new_gateway)},
+        "base_commit": "a" * 40, "release_commit": "b" * 40,
+        "migration": migration_name, "schema_ledger": "schema_migrations",
+        "database_backup": "sqlite-online-backup-after-gateway-stop",
+        "remote_preflight": "exact-release-hashes+health+schema-ledger+exclusive-writer",
+        "migration_runner": runner_name,
+        "migration_runner_sha256": checksum((stage / runner_name).read_bytes()),
+    }))
+
+    original_resolve = Path.resolve
+    def relocated(path, *args, **kwargs):
+        if str(path) == "/home/esteban/codexbridge-staging":
+            return original_resolve(stage.parent, *args, **kwargs)
+        return original_resolve(path, *args, **kwargs)
+
+    events = []
+    monkeypatch.setattr(Path, "resolve", relocated)
+    monkeypatch.setattr(worker, "DEST", root)
+    monkeypatch.setattr(worker, "BACKUPS", backups)
+    monkeypatch.setattr(worker, "database_path", lambda: database)
+    monkeypatch.setattr(worker, "health", lambda: True)
+    monkeypatch.setattr(worker, "ready", lambda *args: True)
+    monkeypatch.setattr(worker, "stop_gateway", lambda: events.append("stop") or True)
+    monkeypatch.setattr(worker, "start_gateway", lambda: events.append("start") or True)
+
+    receipt = worker.apply(stage)
+    assert receipt == {
+        "id": stage.name, "status": "deployed", "reason": "none",
+        "rollback": "not_needed", "healthy": True,
+    }
+    assert events == ["stop", "start"]
+    connection = sqlite3.connect(database)
+    assert connection.execute("select value from legacy_data").fetchone() == ("preserved",)
+    assert connection.execute("select count(*) from control_sessions").fetchone() == (0,)
+    assert {row[1] for row in connection.execute("pragma index_list(control_sessions)")} >= {
+        "control_sessions_user_id_idx", "control_sessions_expires_at_idx",
+    }
+    assert connection.execute(
+        "select filename from schema_migrations where filename = '0025_control_sessions.sql'"
+    ).fetchall() == [("0025_control_sessions.sql",)]
+    assert connection.execute("pragma integrity_check").fetchone() == ("ok",)
+    connection.close()
+    assert checksum((root / gateway_name).read_bytes()) == checksum(new_gateway)
+    backup = backups / stage.name / "database.sqlite3"
+    assert sqlite3.connect(backup).execute("pragma integrity_check").fetchone() == ("ok",)
+    assert sqlite3.connect(backup).execute(
+        "select name from sqlite_master where type = 'table' and name = 'control_sessions'"
+    ).fetchone() is None
 
 
 def test_worker_rolls_back_after_failed_health(simulated, monkeypatch):

@@ -122,15 +122,42 @@ def backup_database(destination: Path) -> None:
         source.close()
 
 
-def apply_control_migration() -> None:
+def apply_control_migration(stage: Path) -> None:
+    runner = stage / "scripts/apply_migrations.py"
+    interpreter = DEST / ".venv/bin/python"
+    if runner.is_symlink() or not runner.is_file():
+        raise RuntimeError("migration_runner_missing")
+    if (not interpreter.is_file() or interpreter.parent != DEST / ".venv/bin"):
+        raise RuntimeError("migration_environment_missing")
+    db = database_path()
+    owner = db.stat().st_uid
     result = subprocess.run(
-        [sys.executable, str(DEST / "scripts/apply_migrations.py"),
-         "--database-url", "sqlite:///" + str(database_path()),
+        [str(interpreter), str(runner),
+         "--database-url", "sqlite:///" + str(db),
          "--only", "0025_control_sessions.sql", "--require-only"],
         capture_output=True, text=True, timeout=60, check=False,
+        user=owner if os.geteuid() == 0 else None,
     )
     if result.returncode != 0:
         raise RuntimeError("migration_failed")
+
+
+def restore_database(source: Path) -> None:
+    destination = database_path()
+    metadata = destination.stat()
+    source_db = sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=5)
+    target_db = sqlite3.connect(destination, timeout=5)
+    try:
+        if source_db.execute("pragma quick_check").fetchone()[0] != "ok":
+            raise RuntimeError("backup_integrity_failed")
+        source_db.backup(target_db, pages=256, sleep=0.1)
+        if target_db.execute("pragma integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError("database_restore_failed")
+        os.chmod(destination, stat.S_IMODE(metadata.st_mode))
+        os.chown(destination, metadata.st_uid, metadata.st_gid)
+    finally:
+        target_db.close()
+        source_db.close()
 
 
 def journal_local(backup: Path) -> None:
@@ -167,7 +194,8 @@ def validate(stage: Path) -> tuple[list[dict], str]:
     if schema_profile:
         required = {"schema", "target", "profile", "commit", "files", "runtime_sha256",
                     "base_commit", "release_commit", "migration", "schema_ledger",
-                    "database_backup", "remote_preflight"}
+                    "database_backup", "remote_preflight", "migration_runner",
+                    "migration_runner_sha256"}
         if set(manifest) != required or manifest["migration"] != CONTROL_MIGRATION:
             raise ValueError("invalid_manifest")
         if (not re.fullmatch(r"[0-9a-f]{40}", manifest["base_commit"])
@@ -176,6 +204,9 @@ def validate(stage: Path) -> tuple[list[dict], str]:
         if manifest["schema_ledger"] != "schema_migrations" or manifest["database_backup"] != "sqlite-online-backup-after-gateway-stop":
             raise ValueError("invalid_manifest")
         if manifest["remote_preflight"] != "exact-release-hashes+health+schema-ledger+exclusive-writer":
+            raise ValueError("invalid_manifest")
+        if (manifest["migration_runner"] != "scripts/apply_migrations.py"
+                or not HEX.fullmatch(manifest["migration_runner_sha256"])):
             raise ValueError("invalid_manifest")
     entries = manifest.get("files")
     if not isinstance(entries, list) or not entries or len(entries) > (500 if generic else 25):
@@ -226,7 +257,14 @@ def validate(stage: Path) -> tuple[list[dict], str]:
             raise ValueError("invalid_target")
         if digest(source) != entry["target_sha256"]:
             raise ValueError("source_mismatch")
-        compile(source.read_bytes(), name, "exec")
+        if name.endswith(".py"):
+            compile(source.read_bytes(), name, "exec")
+    if schema_profile:
+        runner = stage / manifest["migration_runner"]
+        if (runner.is_symlink() or not runner.is_file()
+                or digest(runner) != manifest["migration_runner_sha256"]):
+            raise ValueError("source_mismatch")
+        compile(runner.read_bytes(), manifest["migration_runner"], "exec")
     if generic:
         inventory = manifest.get("runtime_sha256")
         if (not isinstance(inventory, dict) or not inventory or len(inventory) > 2000
@@ -299,7 +337,7 @@ def apply(stage: Path) -> dict:
     try:
         entries, _commit = validate(stage)
         manifest_file = stage / "manifest.json"
-        manifest = json.loads(manifest_file.read_text())
+        manifest = json.loads(manifest_file.read_text()) if manifest_file.is_file() else {}
         schema_profile = manifest.get("profile") == SCHEMA_PROFILE
         inventory = (manifest.get("runtime_sha256", {})
                      if manifest_file.is_file() else {})
@@ -332,25 +370,27 @@ def apply(stage: Path) -> dict:
         return receipt
     backup.mkdir(parents=True, mode=0o700)
     stopped = False
+    migration_started = False
+    changed = []
     if schema_profile:
         if not stop_gateway():
             receipt["reason"] = "stop_failed"
             return receipt
         stopped = True
-        try:
-            backup_database(backup / "database.sqlite3")
-        except Exception:
-            start_gateway()
-            receipt["reason"] = "backup_failed"
-            return receipt
-    for e in entries:
-        source = DEST / e["path"]
-        target_backup = backup / e["path"]
-        if e.get("operation") != "create":
-            target_backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            shutil.copy2(source, target_backup)
-    changed = []
     try:
+        if schema_profile:
+            try:
+                backup_database(backup / "database.sqlite3")
+            except ValueError as error:
+                raise RuntimeError(str(error)) from error
+            except Exception as error:
+                raise RuntimeError("backup_failed") from error
+        for e in entries:
+            source = DEST / e["path"]
+            target_backup = backup / e["path"]
+            if e.get("operation") != "create":
+                target_backup.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                shutil.copy2(source, target_backup)
         for e in entries:
             install(stage / e["path"], DEST / e["path"], ident,
                     create=e.get("operation") == "create")
@@ -358,7 +398,8 @@ def apply(stage: Path) -> dict:
         if schema_profile:
             # The migration file is one of the staged entries and must be
             # installed before the selective runner can find it.
-            apply_control_migration()
+            migration_started = True
+            apply_control_migration(stage)
             if not start_gateway():
                 raise RuntimeError("restart_failed")
         elif not restart():
@@ -369,14 +410,23 @@ def apply(stage: Path) -> dict:
             raise RuntimeError("source_mismatch")
         receipt.update(status="deployed", reason="none", healthy=True)
     except Exception as error:
-        receipt["reason"] = (
-            str(error) if isinstance(error, RuntimeError) and str(error) in {
-                "restart_failed", "post_apply_unhealthy", "source_mismatch"
-            } else "apply_failed"
-        )
-        if changed:
+        known_reasons = {
+            "restart_failed", "post_apply_unhealthy", "source_mismatch",
+            "migration_runner_missing", "migration_environment_missing",
+            "migration_failed", "rollback_service_stop_failed", "backup_failed",
+            "unsupported_database", "database_not_absolute", "database_missing",
+            "database_integrity_failed", "backup_integrity_failed",
+        }
+        receipt["reason"] = str(error) if str(error) in known_reasons else "apply_failed"
+        if changed or stopped:
             journal_local(backup)
             try:
+                if schema_profile and migration_started:
+                    # The DB backup is the only safe rollback for SQLite DDL;
+                    # restoring files alone would leave the runtime/schema split.
+                    if not stop_gateway():
+                        raise RuntimeError("rollback_service_stop_failed")
+                    restore_database(backup / "database.sqlite3")
                 # Never delete a new file if it drifted after installation.
                 if any(
                     (DEST / e["path"]).exists() and (
