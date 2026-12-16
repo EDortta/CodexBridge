@@ -371,6 +371,7 @@ def apply(stage: Path) -> dict:
     backup.mkdir(parents=True, mode=0o700)
     stopped = False
     migration_started = False
+    gateway_start_attempted = False
     changed = []
     if schema_profile:
         if not stop_gateway():
@@ -400,6 +401,7 @@ def apply(stage: Path) -> dict:
             # installed before the selective runner can find it.
             migration_started = True
             apply_control_migration(stage)
+            gateway_start_attempted = True
             if not start_gateway():
                 raise RuntimeError("restart_failed")
         elif not restart():
@@ -418,6 +420,13 @@ def apply(stage: Path) -> dict:
             "database_integrity_failed", "backup_integrity_failed",
         }
         receipt["reason"] = str(error) if str(error) in known_reasons else "apply_failed"
+        if schema_profile and gateway_start_attempted:
+            # A start attempt may have admitted writes even if it failed.
+            # Never restore a pre-start snapshot or remove its migration ledger.
+            journal_local(backup)
+            receipt.update(rollback="failed", healthy=health(),
+                           reason="rollback_failed")
+            return receipt
         if changed or stopped:
             journal_local(backup)
             try:
