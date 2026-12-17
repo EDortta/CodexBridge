@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import sys
 import time
 import urllib.request
@@ -129,16 +130,73 @@ def apply_control_migration(stage: Path) -> None:
         raise RuntimeError("migration_runner_missing")
     if (not interpreter.is_file() or interpreter.parent != DEST / ".venv/bin"):
         raise RuntimeError("migration_environment_missing")
+
+    # The SSH staging directory is private (0700) to the deploy operator.
+    # Never relax its permissions or execute the migration as that operator.
+    # Give the DB owner read/traverse access to a root-controlled copy instead.
+    manifest = json.loads((stage / "manifest.json").read_text())
+    runner_bytes = runner.read_bytes()
+    if hashlib.sha256(runner_bytes).hexdigest() != manifest["migration_runner_sha256"]:
+        raise RuntimeError("source_mismatch")
+    migration_sha = next(entry["target_sha256"] for entry in manifest["files"]
+                         if entry["path"] == CONTROL_MIGRATION)
+    inventory = DEST / "migrations"
+    if inventory.is_symlink() or not inventory.is_dir():
+        raise RuntimeError("migration_runner_missing")
+
     db = database_path()
-    owner = db.stat().st_uid
-    result = subprocess.run(
-        [str(interpreter), str(runner),
-         "--database-url", "sqlite:///" + str(db),
-         "--only", "0025_control_sessions.sql", "--require-only"],
-        capture_output=True, text=True, timeout=60, check=False,
-        user=owner if os.geteuid() == 0 else None,
-    )
+    metadata = db.stat()
+    privileged = os.geteuid() == 0
+
+    def protect(path: Path, mode: int) -> None:
+        if privileged:
+            os.chown(path, -1, metadata.st_gid)
+        path.chmod(mode)
+
+    with tempfile.TemporaryDirectory(prefix="codexbridge-migrate-", dir="/tmp") as scratch:
+        workspace = Path(scratch)
+        scripts = workspace / "scripts"
+        migrations = workspace / "migrations"
+        protect(workspace, 0o750)
+        for directory in (scripts, migrations):
+            directory.mkdir(mode=0o700)
+            protect(directory, 0o750)
+        local_runner = scripts / runner.name
+        local_runner.write_bytes(runner_bytes)
+        protect(local_runner, 0o640)
+
+        # Use the installed, complete inventory so --require-only also checks
+        # for pending older migrations, not merely the staged 0025 SQL file.
+        for source in sorted(inventory.glob("*.sql")):
+            if source.is_symlink() or not source.is_file():
+                raise RuntimeError("source_mismatch")
+            raw = source.read_bytes()
+            if source.name == Path(CONTROL_MIGRATION).name:
+                if hashlib.sha256(raw).hexdigest() != migration_sha:
+                    raise RuntimeError("source_mismatch")
+            target = migrations / source.name
+            target.write_bytes(raw)
+            protect(target, 0o640)
+        if not (workspace / CONTROL_MIGRATION).is_file():
+            raise RuntimeError("migration_runner_missing")
+
+        credentials = ({"user": metadata.st_uid, "group": metadata.st_gid,
+                        "extra_groups": []} if privileged else {})
+        result = subprocess.run(
+            [str(interpreter), str(local_runner),
+             "--database-url", "sqlite:///" + str(db),
+             "--only", "0025_control_sessions.sql", "--require-only"],
+            cwd=workspace, capture_output=True, text=True, timeout=60,
+            check=False, **credentials,
+        )
     if result.returncode != 0:
+        # Keep diagnostic details local and private, never in the receipt.
+        try:
+            log = BACKUPS / stage.name / "migration-local-only.log"
+            log.write_text((result.stdout + "\n" + result.stderr)[-16000:])
+            log.chmod(0o600)
+        except OSError:
+            pass
         raise RuntimeError("migration_failed")
 
 
