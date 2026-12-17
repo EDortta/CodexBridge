@@ -862,6 +862,24 @@ class OAuthAccessTokenModel(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ControlSessionModel(Base):
+    """An opaque, browser-only Control session.
+
+    This table is intentionally separate from OAuth: a Control cookie must
+    never become a REST or MCP bearer credential, and revoking one surface must
+    not accidentally change the other surface's contract.
+    """
+
+    __tablename__ = "control_sessions"
+
+    token_hash: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class OAuthRefreshTokenModel(Base):
     """A single-use credential that mints access tokens for one grant.
 

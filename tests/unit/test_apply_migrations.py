@@ -29,6 +29,19 @@ def run(db: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def test_selective_migration_fails_closed_when_another_migration_is_pending(tmp_path: Path) -> None:
+    db = tmp_path / "selective.db"
+    result = run(db, "--only", "0025_control_sessions.sql", "--require-only")
+    assert result.returncode == 2
+    assert "other migrations are pending" in result.stderr
+
+
+def test_selective_migration_rejects_unknown_name(tmp_path: Path) -> None:
+    result = run(tmp_path / "selective.db", "--only", "9999_unknown.sql", "--require-only")
+    assert result.returncode == 1
+    assert "No such migration" in result.stderr
+
+
 @pytest.fixture
 def legacy_db(tmp_path: Path) -> Path:
     """A database as `create_all` would have left it before issue #12.
@@ -412,6 +425,38 @@ def test_control_plane_grants_nothing_by_existing_alone(legacy_db: Path) -> None
     assert connection.execute("select count(*) from project_authorizations").fetchone() == (0,)
     assert connection.execute("select count(*) from discovered_resources").fetchone() == (0,)
     assert connection.execute("select count(*) from workspace_bindings").fetchone() == (0,)
+
+
+def test_control_sessions_migration_preserves_existing_data_and_is_idempotent(legacy_db: Path) -> None:
+    """0025 adds the browser-session store without rewriting the adopted base."""
+    adopted = run(legacy_db, "--mark-applied", "0001_init.sql")
+    assert adopted.returncode == 0, adopted.stderr
+    applied = run(legacy_db)
+    assert applied.returncode == 0, applied.stderr
+
+    connection = sqlite3.connect(legacy_db)
+    assert "control_sessions" in tables(legacy_db)
+    assert connection.execute("select id, state from tasks where id = 't-old'").fetchone() == (
+        "t-old",
+        "running",
+    )
+    connection.execute(
+        "insert into control_sessions "
+        "(token_hash, user_id, created_at, last_seen_at, expires_at) "
+        "values (?, ?, ?, ?, ?)",
+        ("session-hash", "esteban", "2026-01-01", "2026-01-01", "2099-01-01"),
+    )
+    connection.commit()
+    connection.close()
+
+    again = run(legacy_db)
+    assert again.returncode == 0, again.stderr
+    connection = sqlite3.connect(legacy_db)
+    assert connection.execute(
+        "select token_hash, user_id from control_sessions"
+    ).fetchall() == [("session-hash", "esteban")]
+    assert connection.execute("select count(*) from tasks where id = 't-old'").fetchone() == (1,)
+    connection.close()
 
 
 def test_durable_mission_migration_backfills_existing_tasks(legacy_db: Path) -> None:

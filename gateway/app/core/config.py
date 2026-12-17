@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     # Development sets `CODEX_BRIDGE_USER_REGISTRY_FILE` like production does.
     user_registry_file: str = "/etc/codex-bridge/users.json"
     public_base_url: str = "https://codexbridge.inovacaosistemas.com.br"
+    # Browser CSRF checks use this explicit externally visible Control origin.
+    # It is intentionally separate from public_base_url: OAuth issuer and
+    # redirects keep their existing canonical URL when Control is exposed on a
+    # non-default port (for example https://host:8443).
+    control_origin_url: str | None = None
     mcp_auth_mode: str = "bearer"
     mcp_bearer_token: str = Field(default="change-me")
     mcp_bearer_tokens: str | None = None
@@ -84,6 +89,9 @@ class Settings(BaseSettings):
     # in, the operator signs in again.
     oauth_refresh_token_ttl_seconds: int = 2592000
     oauth_allow_unauthenticated_discovery: bool = True
+    # Control cookie sessions: short absolute lifetime plus bounded idle time.
+    control_session_absolute_ttl_seconds: int = 28800
+    control_session_idle_ttl_seconds: int = 1800
     # How long an audit row is kept. `POST /api/v1/auth/sign-in` is the first
     # unauthenticated write path into `audit_events` — every other `record_event`
     # call site sits behind authentication — so a rejected attempt commits a row,

@@ -72,6 +72,9 @@ REQUIRED_TABLES: dict[str, str] = {
     "mission_attempts": "0017_durable_missions.sql",
     "mission_events": "0017_durable_missions.sql",
     "mission_issue_snapshots": "0018_mission_issue_snapshots.sql",
+    # Browser Control sessions are persisted separately from OAuth. A build
+    # that starts without this table would fail only on the first login.
+    "control_sessions": "0025_control_sessions.sql",
 }
 
 # READ THIS BEFORE TRUSTING THE TABLE ABOVE.

@@ -3,7 +3,7 @@ openapi: 3.1.0
 info:
   title: CodexBridge Mobile API
   summary: Contract-first HTTP API consumed by CodexBridgeMobile.
-  version: 1.20.4
+  version: 1.20.5
   description: |
     Canonical contract for the public HTTP API that `EDortta/CodexBridgeMobile`
     consumes. For that API this document is the **source of truth**: an
@@ -4149,30 +4149,86 @@ x-contract-excluded-paths:
   - path: /control
     methods: [GET]
     reason: >-
-      CodexBridge Control's server-rendered fleet screen (issue #73 Stage 5,
-      gateway/app/api/routes/control_ui.py). Returns HTML for a browser, not a
-      contract JSON body, the same reason /oauth/authorize is excluded above;
-      it consumes GET /api/v1/nodes and the other endpoints this document
-      already describes rather than defining a shape of its own. Not part of
-      the CodexBridgeMobile contract.
+      Server-rendered operator fleet screen using a scoped Control session.
+      Browser HTML, not the mobile API. See docs/control-plane.md.
+
+  - path: /control/nodes
+    methods: [GET]
+    reason: >-
+      Server-rendered operator node list, protected by the Control session and
+      node-read permission. Not a mobile JSON endpoint.
 
   - path: /control/nodes/{nodeId}
     methods: [GET]
     reason: >-
-      CodexBridge Control's node-detail screen. Same reasoning as /control
-      above: HTML, gated by HTTP Basic (see the module's own docstring for
-      why), driving the same /api/v1/nodes/{nodeId}, .../discovered-resources,
-      .../adopt, .../deny, .../authorize and .../revoke endpoints this
-      document already contracts.
+      Server-rendered node-detail screen protected by the Control session.
+      Not a mobile JSON endpoint. See docs/control-plane.md.
+
+  - path: /control/projects
+    methods: [GET]
+    reason: >-
+      Server-rendered operator project dashboard with project visibility
+      checks. Not a mobile JSON endpoint.
+
+  - path: /control/decisions
+    methods: [GET]
+    reason: >-
+      Server-rendered operator decision list, protected by the Control
+      session and permissions. Not a mobile JSON endpoint.
 
   - path: /control/invite
     methods: [GET]
     reason: >-
-      Placeholder screen. This build has no node-enrollment endpoint for it to
-      call — see gateway/app/api/routes/control_ui.py's module docstring,
-      "/control/invite" — so it renders an explanation, not a form. Excluded
-      for the same reason as the other two /control paths: HTML, not a
-      contract JSON body.
+      Server-rendered node enrollment screen for human operators.
+      Protected by a Control session and enrollment permissions.
+
+  - path: /control/login
+    methods: [GET, POST]
+    reason: >-
+      Browser session sign-in form and credential submission. Uses a scoped,
+      secure session cookie and CSRF protection, not the mobile OAuth API.
+
+  - path: /control/logout
+    methods: [POST]
+    reason: >-
+      Browser-only Control session revocation, protected by CSRF.
+
+  - path: /control/api/discovered-resources/{resourceId}/adopt
+    methods: [POST]
+    reason: >-
+      Browser-only Control candidate adoption action. Requires the Control
+      session, CSRF and discovery decisions permission; not a bearer-token
+      mobile API endpoint.
+
+  - path: /control/api/discovered-resources/{resourceId}/deny
+    methods: [POST]
+    reason: >-
+      Browser-only Control candidate denial action, with the same
+      authentication, CSRF and permission checks as adoption.
+
+  - path: /control/api/nodes/{nodeId}/projects/{projectId}/authorize
+    methods: [POST]
+    reason: >-
+      Browser-only action to grant node/project capabilities; requires
+      Control session, CSRF and authorization management permission.
+
+  - path: /control/api/nodes/{nodeId}/projects/{projectId}/revoke
+    methods: [POST]
+    reason: >-
+      Browser-only action to revoke node/project capabilities. Requires
+      Control session, CSRF and authorization management permission.
+
+  - path: /control/api/nodes/invite
+    methods: [POST]
+    reason: >-
+      Browser-only operator enrollment invitation action. Requires a Control
+      session, CSRF and node invitation permission.
+
+  - path: /control/api/decisions/{decisionId}/{outcome}
+    methods: [POST]
+    reason: >-
+      Browser-only operator decision action, protected by Control session,
+      CSRF and the applicable decision permission.
 
   # FastAPI's /openapi.json, /docs, /docs/oauth2-redirect and /redoc are NOT
   # listed here. They are not served at all — main.py passes openapi_url=None,

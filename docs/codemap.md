@@ -1,17 +1,16 @@
 # Code Map · codex-bridge
 
-> Generated: 2026-09-16 · Root: `/home/esteban/Sync/Projects/AI/CodexBridge`
-> Refresh: `governancekit --root /home/esteban/Sync/Projects/AI/CodexBridge map`
+> Generated: 2026-12-17 · Root: `/home/esteban/.local/state/codexbridge/worktrees/codemap.4cRvJZ`
+> Refresh: `governancekit --root /home/esteban/.local/state/codexbridge/worktrees/codemap.4cRvJZ map`
 
 ## Summary
 
-- 209 file(s) · 2262 symbol(s) indexed
-- Languages: config (2), python (190), shell (17)
-- Top-level areas: `.`, `agent`, `deploy`, `gateway`, `scripts`, `shared`, `temp-tools`, `tests`
+- 387 file(s) · 2886 symbol(s) indexed
+- Languages: config (2), python (293), shell (92)
+- Top-level areas: `.`, `agent`, `deploy`, `gateway`, `scripts`, `shared`, `temp-tools`, `tests`, `tools`
 
 ## Governance
 
-- `AGENTS.md`
 - `docs/required-reading.md`
 - `docs/project-rules.md`
 - `docs/software-overview.md`
@@ -37,7 +36,10 @@ agent/
     __main__.py
     codex_runner.py  — "Re-export shim."
     config.py
-    execution_evidence.py  — "Sanitized lifecycle evidence through the operator publisher."
+    evidence_reader.py  — "Bounded, read-only projection of private local execution evidence."
+    execution_evidence.py  — "Publish only Agent-observed lifecycle facts via the operator's publisher."
+    file_executor.py  — "Bounded, operator-configured file instruction executor (no LLM and no shell)."
+    file_ws_adapter.py  — "WebSocket task.dispatch -> durable file inbox -> deterministic execution."
     forge/
       __init__.py  — "The executor's forge module -- where a `FORGE_OPERATION` actually talks to"
       base.py  — "The forge-neutral surface any provider module in this package exposes."
@@ -79,10 +81,7 @@ gateway/
         artifacts.py  — "The artifact catalogue, Android build metadata, and the download flow — issue #11."
         auth.py  — "Sign-in, renewal, revocation, and what the actor may actually do."
         authorizations.py  — "The explicit operator grant: `POST .../authorize` and `.../revoke`."
-        control_ui.py  — "CodexBridge Control — the first server-rendered screens (issue #73 Stage 5)."
-        worker_intake.py  — "Authenticated Worker intake and authorized Gateway dispatch route."
-        worker_activations.py  — "Operator-only Worker activation API."
-        password_recovery.py  — "Browser password recovery and reset routes."
+        control_ui.py  — "CodexBridge Control — compact server-rendered administrative navigation."
         conversations.py  — "Conversations and contextual messaging — issue #10."
         decisions.py  — "Operational decisions: sensitive tasks AND sensitive forge writes held for"
         discovery.py  — "Discovered resources: the panel's half of "the node proposes, the panel adopts"."
@@ -93,10 +92,14 @@ gateway/
         missions.py  — "Missions: durable operator intent with TaskModel execution attempts."
         nodes.py  — "Bridge Nodes — the fleet visibility surface of issue #73, Stage 2."
         notifications.py  — "What this actor wants to be notified about — issue #13."
+        password_recovery.py
         probes.py  — "Liveness, readiness and version — what a client asks before anything else."
         projects.py  — "Projects and the project operational dashboard — issue #5."
         reminders.py  — "REST surface for reminders — issue #72, the second transport in front of"
         sessions.py  — "Agent sessions, their logs, and lifecycle control."
+        worker_activations.py  — "Operator-only Worker activation API, separate from the mobile API."
+        worker_execution_grants.py  — "Human-only preauthorization for Worker dispatch, independent from intake."
+        worker_intake.py  — "Authenticated Worker transport intake and authorized Gateway dispatch."
       scope.py  — "Which requests the API's cross-cutting rules apply to."
       setup.py  — "One call that installs every cross-cutting API behaviour."
       timestamps.py  — "RFC 3339 in UTC, spelled one way."
@@ -138,33 +141,83 @@ gateway/
       mission_types.py
       notify.py  — "Out-of-band completion notification by email."
       store.py
-      worker_lease_grants.py  — "Serialized Gateway activation grant with a global three-project cap."
-      worker_leases.py  — "Validation of Gateway-authorized eight-hour Worker leases."
-      worker_admission.py  — "Gateway-owned credential checks and replay-safe request admission."
+      task_error_codes.py  — "Stable, non-sensitive task failure categories exposed to MCP clients."
+      worker_admission.py  — "Worker credential verification and atomic transport admission."
+      worker_dispatch.py  — "Authorize and atomically create exactly one bound Worker analysis."
+      worker_dispatch_candidate.py  — "Fail-closed candidate normalization for future Worker-request dispatch."
+      worker_execution_grants.py  — "Operator-issued, time-bounded Worker execution grants."
+      worker_lease_grants.py  — "Transactional Worker lease grants. Callable by an authenticated operator only."
+      worker_leases.py  — "Fail-closed validation of a Gateway-issued Worker activation lease."
+      worker_mission_correlations.py  — "Atomic, non-executing correlation of admitted Worker requests."
+      worker_source_verification.py  — "Verify an operator-approved GitHub source ref for Worker task creation."
     version.py  — "The single statement of this application's version."
+get-codexbridge-admin-token.sh
+oauth-tests.sh
 pyproject.toml
 scripts/
+  accept_pr145_interruption.py  — "One-shot live PR145 interruption observer. Run only with explicit operator authorization."
+  accept_worker_analyze.py  — "Operator-only live acceptance: publish one Git request, observe twice, read MCP."
+  activate_worker_evidence.py  — "Activate devel3 Worker through an SSH tunnel; publish non-secret evidence."
+  agent_release_worker.py  — "Detached, fail-closed local Agent release worker. Managed by systemd --user."
+  align_file_agent_workspace.py  — "Align the live user's Agent project allowlist with the approved file-test root."
+  apply-frida-issue-138.sh
+  apply-frida-staged-release.sh
   apply_migrations.py  — "Apply the SQL files in `migrations/`, once each, in filename order."
+  apply_pr145_gateway.py  — "Root-only, fail-closed application of the PR #145 Gateway patch on frida."
   check_contract_compatibility.py  — "Refuse a contract change that breaks the minimum API version mobile still supports."
+  check_pr160_release_baseline.py  — "Read-only release baseline gate for PR #160; never installs or restarts anything."
+  codexbridge_deploy.py  — "Ref-selected code-only release frontend; existing detached workers do the apply."
+  deploy_agent.py  — "Canonical Agent deploy on devel3. No independent foreground Agent process."
+  deploy_gateway.py  — "Canonical operator entry point for Frida Gateway code-only deployments."
+  deploy_pr145_gateway_with_evidence.py  — "LEGACY PR-specific deploy. Use scripts/deploy_gateway.py for every new code-only Gateway release."
+  diagnose-frida-issue-138-baseline.sh
   diagnose.sh
+  diagnose_file_dispatch.py  — "Diagnose the actual systemd --user Agent's deterministic dispatch configuration."
+  diagnose_file_submit.py  — "Read-only diagnosis of the Gateway TEST authorization for CodexBridge."
+  diagnose_gateway_auth_evidence.py  — "Non-secret operational checks and immutable evidence publication."
+  diagnose_issue_138_admin.py  — "Issue #138: instrument administrative sign-in and /me without leaking tokens."
+  diagnose_issue_138_oauth.sh
+  diagnose_mvp_gateway.py  — "Read-only Gateway/Agent communication diagnostics. Raw logs stay local."
   discover_projects.py  — "Read-only scan of a directory tree for real git repositories."
+  enable_file_test_mvp.py  — "Pre-MVP: grant only TEST for codexbridge/devel3 on the live Gateway."
   enroll_node.py  — "Redeem a node-enrollment invite and save the machine token locally."
+  gateway_deploy_worker.py  — "Root worker started by systemd-run, never attached to the operator console."
+  install-worker-systemd.sh
+  install-worker-user-systemd.sh
   install.sh
+  migrate-worker-to-user.sh
+  probe_agent_detached_worker.py  — "Safe live drill: kill the deploy *client*, not the Agent or deploy worker."
+  prove_file_executor.py  — "End-to-end *local file executor* proof; intentionally no Gateway/WS claim."
   publish_contract.py  — "Publish the OpenAPI contract as a pinned, checksummed artifact."
-  worker_request.py  — "Strict validation of untrusted control-branch envelopes."
-  worker_identity.py  — "Gateway-local Worker identity provision/revoke CLI."
-  worker_watch.py  — "Read-only observer for activated GitHub control branches."
-  workerctl.py  — "Local eight-hour project activation CLI."
   register_projects.py  — "Turn an operator-approved project list into a diff against the real"
+  repair_unit_tests_profile.py  — "Provision an isolated Python test runner and bind the local approved profile."
+  run_agent_mvp_tests.py  — "Run Agent MVP pytest checks and publish a sanitized immutable manifest."
+  run_deploy_test_with_evidence.py  — "Run a deployment validation and publish a sanitized, verifiable evidence record."
+  run_file_ws_evidence.py  — "Run a CodexBridge verification command and always retain evidence."
+  run_issue_138_apply_diagnosis.py  — "Issue #138: classify failed apply without leaking logs, inspect frida health, publish evidence."
+  run_issue_138_baseline_evidence.py  — "Run read-only frida OAuth baseline diagnosis and publish a sanitized manifest."
+  run_issue_138_evidence.py  — "Issue #138 verification: one command, sanitized evidence published centrally."
+  run_issue_138_stage_evidence.py  — "Stage issue #138 patch on frida and publish a sanitized, immutable ACK."
+  stage-frida-issue-138.sh
+  stage-frida-release.sh
+  update_frida_gateway.py  — "Idempotent Gateway code updater: package -> transfer -> check -> apply -> verify -> publish."
+  verify_agent_deploy_resume.py  — "Non-mutating recovery check for one ALREADY completed Agent deployment."
+  verify_file_dispatch_local.py  — "Exercise the real local file dispatcher once with the user Agent configuration."
+  verify_mvp_gateway.sh
+  worker_control_observation_evidence.py  — "Evidence of an ACTIVE user Worker reading its actual Git control branch."
+  worker_gateway_intake_evidence.py  — "One-shot authorized Git SSH -> Worker -> Gateway admission with safe evidence."
+  worker_identity.py  — "Provision/revoke Worker identity on the Gateway; run locally as Gateway operator."
+  worker_request.py  — "Strict transport-envelope validation before any Gateway admission."
+  worker_transport_evidence.py  — "One-shot sanitized Worker transport checks, published by shared evidence queue."
+  worker_user_preflight_evidence.py  — "Validate developer-owned Worker installation and publish sanitized evidence."
+  worker_watch.py  — "Read-only GitHub control-branch observer for explicitly activated projects."
+  workerctl.py  — "Configure a LOCAL CodexBridge Worker project's eight-hour monitoring window."
 shared/
   __init__.py  — "Shared contracts for the gateway and the agent."
   policy.py
   project_discovery.py  — "Read-only filesystem discovery of real git repositories."
   protocol.py
   security.py
-tools/
-  codexbridge-user.py  — "CodexBridge operator command-line helper."
-  iteration_runner.py  — "Development iteration runner."
 temp-tools/
   01-devel3-refresh-codemap-and-test.sh
   02-devel3-implement-mission-aggregate.sh
@@ -181,6 +234,66 @@ temp-tools/
   13-devel3-finalize-issue51.sh
   14-devel3-resume-issue51-after-import-fix.sh
   15-devel3-fix-issue51-regressions.sh
+  16-devel3-deploy-chatgpt-ready.sh
+  17-devel3-install-or-deploy-chatgpt-ready.sh
+  18-devel3-deploy-chatgpt-ready-frida-ssh.sh
+  19-devel3-create-agent-user-and-resume-deploy.sh
+  20-devel3-discover-existing-agent.sh
+  21-devel3-adopt-existing-agent-and-finish-deploy.sh
+  22-devel3-diagnose-agent-restart.sh
+  23-devel3-fix-agent-namespace-and-restart.sh
+  24-devel3-self-onboard-codexbridge.sh
+  25-devel3-public-mcp-handshake-diagnose.sh
+  26-devel3-diagnose-public-path-to-frida.sh
+  27-devel3-repair-public-port-if-443-works.sh
+  28-devel3-validate-public-mcp-after-443-fix.sh
+  29-devel3-restore-public-8443-and-validate.sh
+  30-devel3-verify-codexbridge-now.sh
+  31-devel3-fix-agent-lan-route-preserve-public-8443.sh
+  32-devel3-rollback-false-lan-assumption-and-probe-8443.sh
+  33-devel3-check-frida-public-8443.sh
+  34-devel3-repair-frida-public-8443.sh
+  35-devel3-finalize-agent-and-mcp-after-8443-repair.sh
+  36-devel3-fix-agent-websocket-after-8443.sh
+  37-devel3-resync-agent-token-and-verify.sh
+  38-devel3-authoritative-agent-status-and-repair.sh
+  39-devel3-fix-chatgpt-oauth-discovery.sh
+  40-devel3-repair-frida-after-oauth-discovery-502.sh
+  41-devel3-harden-public-path-redaction-and-deploy.sh
+  42-devel3-deploy-codexbridge-0.2.0.sh
+  43-devel3-diagnose-chatgpt-pkce-discovery.sh
+  44-devel3-publish-fresh-pkce-oauth-alias.sh
+  45-devel3-publish-pkce-oauth-alias-v3.sh
+  46-devel3-trace-legacy-443-plugin-source.sh
+  47-devel3-audit-cloudflare-codexbridge-ingress.sh
+  48-devel3-canonicalize-codexbridge-443.sh
+  49-devel3-inspect-or-reset-oauth-user.sh
+  50-devel3-route-8443-to-t610-via-frida-nginx.sh
+  51-devel3-route-8443-to-t610-via-lan.sh
+  52-devel3-diagnose-t610-443-from-frida.sh
+  53-devel3-inspect-t610-codexbridge-vhost.sh
+  54-devel3-inspect-t610-codexbridge-vhost-fixed.sh
+  55-devel3-unify-443-8443-through-t610.sh
+  56-devel3-unify-443-8443-with-frida-internal-hop.sh
+  57-devel3-repair-frida-private-hop-and-finish-unification.sh
+  58-devel3-open-frida-private-hop-and-resume.sh
+  59-devel3-activate-live-nginx-unification.sh
+  60-devel3-trace-live-502-path.sh
+  61-devel3-repair-frida-to-t610-tls-and-validate.sh
+  62-devel3-deploy-oauth-ui-password-recovery.sh
+  63-devel3-diagnose-chatgpt-mcp-discovery.sh
+  64-devel3-verify-live-oauth-credential.sh
+  65-devel3-verify-live-oauth-credential-safe.sh
+  66-devel3-collect-oauth-live-logs.sh
+  67-devel3-repair-oauth-registry-permissions.sh
+  68-devel3-repair-oauth-runtime-registry.sh
+  69-devel3-deploy-oauth-diagnostic-logging.sh
+  70-devel3-capture-and-analyze-browser-oauth.sh
+  71-devel3-resilient-deploy-oauth-logging.sh
+  72-devel3-capture-browser-oauth-resilient.sh
+  73-devel3-validate-iteration-runner.sh
+  lib/
+    result-publisher.sh
 tests/
   conftest.py
   contract/
@@ -217,6 +330,7 @@ tests/
     test_issue_resolution.py
     test_mcp_epics_issues.py  — "The epics/issues MCP tools -- issue #78."
     test_mcp_reminders.py  — "The `create_reminder`/`cancel_reminder` MCP tools, at the `handle_mcp_call` layer."
+    test_mcp_transport.py  — "Deterministic Streamable HTTP lifecycle checks for the MCP endpoint."
     test_missions.py  — "Missions: durable operator intent with TaskModel execution attempts."
     test_node_enrollment_ws.py  — "Enrolled/revoked nodes at the `/agent/ws` handshake — issue #76 (minimal"
     test_nodes.py  — "Bridge Node fleet visibility — issue #73 Stage 2."
@@ -232,61 +346,100 @@ tests/
     test_start_development_task.py  — "The `start_development_task` MCP tool -- the conversational entry point."
     test_store_and_mcp.py
     test_task_status_and_list_read_surfaces.py  — "`get_task_status` / `list_recent_tasks` additive read-surface fields."
+    test_worker_dispatch.py  — "Git envelope -> real intake/store/Hub -> pinned Agent -> MCP result."
   unit/
+    test_accept_pr145_interruption.py  — "Non-disruptive tests of the PR145 live interruption observer."
     test_agent_announcement.py  — "The `hello` payload's real content -- issue #73 Stage 2."
     test_agent_auth.py  — "Credential resolution for the `/agent/ws` handshake — issue #15."
     test_agent_auto_project.py  — "`agent.codex_bridge_agent.config.resolve_auto_project` -- the opt-in"
+    test_agent_detach_probe.py  — "No-systemd regressions for the safe detached Agent worker drill."
     test_agent_discovery.py  — "`AgentService._scan_root`/`_discovery_loop` -- issue #73 Stage 3."
     test_agent_machine_token.py  — "`agent.codex_bridge_agent.config.resolve_machine_token` -- issue #76's"
+    test_agent_pr160_release_profile.py  — "The PR160 Agent release cannot silently expand the PR145 release scope."
+    test_agent_resume_recovery.py  — "Agent deployment recovery acceptance, with no live service mutation."
     test_agent_service.py
     test_agent_service_materialize.py  — "`AgentService._handle_materialize` -- the `ISSUE_MATERIALIZE` handler on"
     test_apply_migrations.py  — "The migration runner, exercised against real throwaway databases."
+    test_canonical_gateway_deploy.py  — "Canonical gateway deploy: deterministic tests, no SSH or live service changes."
     test_capability_vocabulary.py  — "The capability vocabulary issue #73's authorization plane is built on."
     test_claude_runner.py  — "ClaudeRunner's pure logic: command assembly, NDJSON extraction, sandbox mapping."
     test_codex_runner.py  — "CodexRunner's pause/resume/restart/cancel state machine — issue #16 council."
+    test_codexbridge_user.py
     test_config_settings.py  — "issue #17 council round 1, "the second caller": `cancel_replay_max_age_seconds`"
+    test_control_session_store.py  — "Deterministic properties of the isolated Control session store."
+    test_db_session.py
+    test_deploy_agent.py  — "Canonical Agent deployment regression tests — no live systemd or Git changes."
+    test_deploy_test_evidence.py  — "Deployment validation evidence must fail closed and never publish raw logs."
     test_discover_projects.py  — "`scripts/discover_projects.py` -- read-only repo discovery."
     test_discovery_store.py  — "`store.record_discovery_report` -- issue #73 Stage 3."
     test_effective_task_modes.py  — "`store.effective_task_modes` -- issue #73 Stage 4, WK-20260902-gh73-authorization-plane."
     test_email_templates.py  — "`gateway.app.services.email_templates` -- pure rendering, no I/O."
     test_enroll_node.py  — "`scripts/enroll_node.py` -- one HTTP call, one file write, issue #76."
+    test_evidence_query.py  — "Read-only manifest query regression tests: no secrets, paths or execution."
+    test_file_executor.py  — "Contract tests for deterministic file-based execution; use real subprocesses."
+    test_file_negative_mvp.py  — "Negative MVP contract: no unauthorized command, project or replay executes."
+    test_file_ws_adapter.py  — "Real deterministic dispatch through AgentService and the existing WS envelope."
+    test_file_ws_evidence.py  — "Evidence harness must preserve failures and retain provenance even on errors."
     test_forge_github.py  — "`forge.github.run_forge_operation` -- argv assembly, the kill switch, local"
     test_forge_policy.py  — "The forge vocabulary and policy issue #80/#79 build the write gate on."
     test_forge_repo_identity_confirmation.py  — "`forge.github._confirm_repo_identity_live` -- the live, never-cached check"
+    test_gateway_new_file_release.py  — "Regression tests for explicit create-only Gateway release entries."
     test_gh_tool.py  — "`gh_tool.run_gh`/`resolve_gh_token` against a fake `gh` subprocess."
     test_git_delivery.py  — "`git_delivery.deliver_changes` against real throwaway git repos."
     test_google_calendar.py  — "`gateway.app.services.google_calendar`, without ever touching Google."
     test_instructions.py  — "`resolve_issue_text` and `build_task_instruction`."
+    test_issue_138_baseline_evidence.py  — "Issue #138: fail closed on incomplete or malformed remote baseline reports."
+    test_issue_138_diagnostics.py  — "Issue #138 — deterministic administrative latency diagnostic contract."
+    test_issue_138_stage_evidence.py  — "Issue #138 staging evidence rejects incomplete or ambiguous stage output."
     test_issue_materialize.py  — "`materialize_epic` and the shared numbering scanner -- issue #78, Commit 2c."
     test_issue_render.py  — "`render_epic_markdown` -- issue #78, Commit 2a."
-    test_iteration_runner.py  — "Iteration runner unit tests."
+    test_iteration_runner.py
     test_main_import.py
     test_mission_completion.py
     test_mission_types.py
     test_mission_worktree.py
+    test_mvp_agent_ws_lifecycle.py  — "MVP regression tests for the existing Agent WebSocket task lifecycle."
     test_node_enrollment.py  — "`store.create_node_invite` / `store.enroll_node` / `store.revoke_node` —"
     test_node_store.py  — "`store.ensure_node_for_executor` / `upsert_registry` / `record_node_announcement`"
     test_notify.py  — "`gateway.app.services.notify` -- the task-finished completion email."
     test_policy.py
+    test_pr145_gateway_deploy.py  — "No live services, SSH or evidence repository are accessed by these tests."
     test_rate_limiter_bounds.py  — "The limiter's key space must be bounded, or it becomes the resource exhausted."
     test_register_projects.py  — "`scripts/register_projects.py` -- diff-only, never applies anything."
     test_runner_probe.py  — "`Runner.probe()` and `RunnerPool.probe_all()` -- issue #73 Stage 2."
     test_runner_registry.py  — "The runner abstraction itself: capability declarations and the pool's"
     test_schema_guard.py  — "The guard that refuses to serve a database the code has outgrown."
+    test_schema_preflight.py  — "The schema preflight is privileged read-only and fail-closed."
     test_security.py
+    test_unified_deploy.py  — "Pinned release selection and isolated deployment safety, no live services."
+    test_update_frida_gateway.py  — "Updater contracts: idempotence, fail-closed version checking, and safe packaging."
     test_users.py
-    test_worker_request.py  — "Worker envelope validation and rejection tests."
-    test_worker_validated_requests.py  — "Immutable Git blob validation tests."
-    test_worker_admission.py  — "Gateway admission fail-closed invariants."
-    test_worker_lease_grants.py  — "Database-backed activation capacity tests."
-    test_worker_intake.py  — "Fail-closed Worker intake route tests."
-    test_worker_activation_api.py  — "Operator endpoint authorization tests."
-    test_worker_leases.py  — "Activation lease security boundary tests."
-    test_worker_gateway_schema.py  — "Worker identity and replay ledger schema invariants."
-    test_worker_bootstrap.py  — "Worker bootstrap credential security tests."
-    test_worker_gateway_forward.py  — "Worker HTTPS Gateway forwarding tests."
-    test_worker_watch.py  — "Worker polling and activation allowlist tests."
     test_version_is_single_sourced.py  — "Every statement of the application version must be the same statement."
+    test_worker_activation_api.py  — "Operator Worker activation must require a real admin and bound project."
+    test_worker_admission.py  — "Fail-closed Worker admission boundary tests."
+    test_worker_bootstrap.py  — "Provisioning must never print or overwrite a machine credential."
+    test_worker_dispatch_candidate.py  — "Worker control requests cannot authorize themselves to execute."
+    test_worker_execution_grant_api.py  — "Admin boundary and request schema for independent preauthorization."
+    test_worker_execution_grants.py  — "SQLite-backed authorization behavior, not mocked grant decisions."
+    test_worker_gateway_forward.py  — "Worker forwarding is opt-in and remains strictly Gateway-bound."
+    test_worker_gateway_schema.py  — "Database model invariants for the Worker transport ledger."
+    test_worker_intake.py  — "HTTP intake remains fail-closed even with a valid-looking request."
+    test_worker_lease_grants.py  — "Database-backed Worker lease grant tests (not a mock of the capacity gate)."
+    test_worker_leases.py
+    test_worker_leases_sqlite.py  — "SQLite strips timezone information from persisted UTC lease timestamps."
+    test_worker_mission_correlations.py  — "SQLite regression tests for non-executing Worker correlation reservations."
+    test_worker_request.py
+    test_worker_validated_requests.py
+    test_worker_watch.py
+    test_workerctl.py  — "Stage-one Worker activation tests: no GitHub or Gateway network traffic."
+tools/
+  codexbridge-admin-from-credentials.sh
+  codexbridge-auth-watch.sh
+  codexbridge-mcp-evidence.py  — "Run a sanitized, authenticated end-to-end MCP evidence probe."
+  codexbridge-mcp-evidence.sh
+  codexbridge-user.py
+  codexbridge-user.sh
+  iteration_runner.py  — "One-shot, reboot-safe iteration runner for CodexBridge projects."
 ```
 
 ## Symbol Index
@@ -299,6 +452,33 @@ tests/
 - `resolve_auto_project(project_id, root)` — "Fallback lookup for a `project_id` the static allowlist does not know."
 - **`MachineTokenFileError`** *(class)* — "`machine_token_file` is set but unusable -- always an operator problem,"
 - `resolve_machine_token(settings)` — "The machine token to present at the `/agent/ws` handshake."
+
+### `agent/codex_bridge_agent/evidence_reader.py`
+
+> Bounded, read-only projection of private local execution evidence.
+
+- `list_evidence()` — "No arbitrary paths or recursive user-controlled traversals."
+
+### `agent/codex_bridge_agent/execution_evidence.py`
+
+> Publish only Agent-observed lifecycle facts via the operator's publisher.
+
+- `publish_execution_evidence(settings, project_id, task_id, mission_id, lifecycle, state)`
+
+### `agent/codex_bridge_agent/file_executor.py`
+
+> Bounded, operator-configured file instruction executor (no LLM and no shell).
+
+- `process_once(inbox, config)` — "Serialize all processes for one inbox; restart fails closed."
+- `main(argv)`
+
+### `agent/codex_bridge_agent/file_ws_adapter.py`
+
+> WebSocket task.dispatch -> durable file inbox -> deterministic execution.
+
+- **`FileDispatchDenied`** *(class)*
+- `execute_file_dispatch(payload)`
+- `dispatch_file_task(payload)` *(async function)*
 
 ### `agent/codex_bridge_agent/forge/base.py`
 
@@ -335,6 +515,7 @@ tests/
 
 - `run_git(project_root, *args)` *(async function)* — "Runs one `git` subcommand in `project_root`, capturing stdout/stderr."
 - `collect_git_snapshot(project_root, diff_max_chars)` *(async function)*
+- `prepare_pinned_analysis(root, destination, pin)` *(async function)* — "Use an isolated checkout of the exact locally available Git object."
 
 ### `agent/codex_bridge_agent/instructions.py`
 
@@ -581,9 +762,21 @@ tests/
 
 ### `gateway/app/api/routes/control_ui.py`
 
-> CodexBridge Control — the first server-rendered screens (issue #73 Stage 5).
+> CodexBridge Control — compact server-rendered administrative navigation.
 
+- `control_login_form()` *(async function)*
+- `control_login(request, response, username, password, csrf_token, session)` *(async function)*
+- `control_logout(request, csrf_token, session)` *(async function)*
+- `control_adopt(resource_id, payload, request, response, csrf_token, idempotency_key, session)` *(async function)*
+- `control_deny(resource_id, request, response, csrf_token, idempotency_key, session)` *(async function)*
+- `control_authorize(node_id, project_id, payload, request, csrf_token, session)` *(async function)*
+- `control_revoke(node_id, project_id, request, csrf_token, session)` *(async function)*
+- `control_invite_api(body, request, csrf_token, session)` *(async function)*
+- `control_decision_api(decision_id, outcome, body, request, response, csrf_token, if_match, idempotency_key, session)` *(async function)*
 - `control_home(request, session)` *(async function)*
+- `control_nodes(request, session)` *(async function)* — "Stable Nodes destination; the fleet remains the compact overview."
+- `control_projects(request, session)` *(async function)* — "Project dashboard using the same visibility and status calculations as JSON."
+- `control_decisions(request, session)` *(async function)* — "One administrative inbox; approval writes go through the real decision API."
 - `control_node_detail(node_id, request, cursor, state, session)` *(async function)*
 - `control_invite(request, session)` *(async function)*
 
@@ -706,6 +899,14 @@ tests/
 - `get_preferences(response, principal, session)` *(async function)* — "This actor's preferences, or the defaults when nothing was ever saved."
 - `put_preferences(payload, response, principal, session)` *(async function)* — "Replace this actor's preferences."
 
+### `gateway/app/api/routes/password_recovery.py`
+
+- **`ResetGrant`** *(class)*
+- `forgot_password_form()` *(async function)*
+- `forgot_password_submit(background_tasks, email)` *(async function)*
+- `reset_password_form(token)` *(async function)*
+- `reset_password_submit(token, password, confirm_password)` *(async function)*
+
 ### `gateway/app/api/routes/probes.py`
 
 > Liveness, readiness and version — what a client asks before anything else.
@@ -746,6 +947,28 @@ tests/
 - `resume_session(session_id, response, if_match, idempotency_key, principal, session)` *(async function)*
 - `restart_session(session_id, response, if_match, idempotency_key, principal, session)` *(async function)*
 - `explain_session_error(session_id, principal, session)` *(async function)* — "A structured account of why a session failed, assembled server-side."
+
+### `gateway/app/api/routes/worker_activations.py`
+
+> Operator-only Worker activation API, separate from the mobile API.
+
+- **`ActivateWorkerProject`** *(class)*
+- `activate(worker_id, payload, principal, session)` *(async function)*
+
+### `gateway/app/api/routes/worker_execution_grants.py`
+
+> Human-only preauthorization for Worker dispatch, independent from intake.
+
+- **`ExecutionGrantRequest`** *(class)*
+- `authorize_worker_execution(payload, principal, session)` *(async function)*
+- `revoke_worker_execution(grant_id, principal, session)` *(async function)*
+
+### `gateway/app/api/routes/worker_intake.py`
+
+> Authenticated Worker transport intake and authorized Gateway dispatch.
+
+- **`IntakeRequest`** *(class)*
+- `intake_request(body, x_worker_token, session)` *(async function)*
 
 ### `gateway/app/api/scope.py`
 
@@ -833,6 +1056,8 @@ tests/
   - `ok` *(property)*
 - `authenticate(path, username_or_email, password)` — "Resolve a username and check its password, at a cost that does not vary."
 - `authenticate_async(path, username_or_email, password)` *(async function)* — "`authenticate`, moved off the event loop."
+- `hash_password(password, iterations)` — "Create a registry-compatible PBKDF2-SHA256 password hash."
+- `set_user_password(path, user_id, password)` — "Atomically replace one user's password hash in the configured registry."
 - `verify_password(password, encoded_hash)`
 
 ### `gateway/app/db/base.py`
@@ -864,8 +1089,8 @@ tests/
 - `oauth_metadata()` *(async function)*
 - `oauth_protected_resource()` *(async function)*
 - `oauth_authorize(response_type, client_id, redirect_uri, scope, state, code_challenge, code_challenge_method)` *(async function)*
-- `oauth_authorize_submit(response_type, client_id, redirect_uri, scope, state, code_challenge, code_challenge_method, username, password, session)` *(async function)*
-- `oauth_token(grant_type, code, redirect_uri, client_id, code_verifier, session)` *(async function)*
+- `oauth_authorize_submit(request, response_type, client_id, redirect_uri, scope, state, code_challenge, code_challenge_method, username, password, session)` *(async function)*
+- `oauth_token(response, grant_type, client_id, code, redirect_uri, code_verifier, refresh_token, session)` *(async function)*
 - `mcp_endpoint(request, authorization, session)` *(async function)*
 - `handle_task_ack(session, envelope)` *(async function)* — "Handles one `task.ack` from the `/agent/ws` message loop."
 - `handle_task_cancelled(session, envelope)` *(async function)* — "Handles one `task.cancelled` ack from the `/agent/ws` message loop."
@@ -911,8 +1136,15 @@ tests/
 - **`IdempotencyRecordModel`** *(class)* — "A completed write, keyed so an offline retry replays instead of repeating."
 - **`OAuthAuthorizationCodeModel`** *(class)*
 - **`OAuthAccessTokenModel`** *(class)*
+- **`ControlSessionModel`** *(class)* — "An opaque, browser-only Control session."
 - **`OAuthRefreshTokenModel`** *(class)* — "A single-use credential that mints access tokens for one grant."
 - **`NodeInviteModel`** *(class)* — "A bearer credential that authorizes exactly one `POST /api/v1/nodes/enroll`."
+- **`WorkerIdentityModel`** *(class)* — "Transport credential only, never an Executor or implicit execution grant."
+- **`WorkerRequestModel`** *(class)* — "Immutable project-scoped admission key; no execution until Gateway approval."
+- **`WorkerMissionCorrelationModel`** *(class)* — "One durable reservation per admitted Worker request."
+- **`WorkerProjectLeaseModel`** *(class)* — "Gateway-authorized, time-bounded project activation; never self-issued."
+- **`WorkerExecutionGrantModel`** *(class)* — "Separate operator preauthorization to start read-only/test missions."
+- **`WorkerLeaseSerializationModel`** *(class)* — "Single DB row whose UPDATE serializes fleet-wide lease decisions."
 
 ### `gateway/app/services/agent_hub.py`
 
@@ -920,10 +1152,15 @@ tests/
 - **`AgentHub`** *(class)*
   - `__init__(self, session_factory, cancel_replay_max_age_seconds, control_replay_max_age_seconds)` *(method)*
   - `is_connected(self, executor_id)` *(method)*
+  - `supports_worker_pin(self, executor_id)` *(method)*
+  - `record_worker_pin(self, executor_id, websocket, supported)` *(method)*
+  - `record_execution_lifecycle(self, executor_id, websocket, supported)` *(method)*
   - `register(self, executor_id, websocket)` *(async method)*
-  - `unregister(self, executor_id)` *(async method)*
+  - `unregister(self, executor_id, websocket)` *(async method)* — "Do not let a superseded socket disconnect the current session."
   - `force_close(self, executor_id)` *(async method)* — "Close `executor_id`'s live socket, if it has one. Issue #76."
   - `send(self, executor_id, envelope)` *(async method)*
+  - `query_evidence(self, executor_id, project_id, feature, limit)` *(async method)* — "A bounded read request over an existing authenticated agent socket."
+  - `accept_evidence_result(self, executor_id, payload)` *(method)*
   - `dispatch_next(self, executor_id)` *(async method)*
   - `dispatch_available(self, executor_id)` *(async method)* — "Dispatches the next queued/waiting task to `executor_id`, if one is"
   - `dispatch_forge_operation(self, operation_id)` *(async method)* — "Sends one approved forge operation to its executor, if connected."
@@ -1092,7 +1329,7 @@ tests/
 - `require_active_node_project_authorization(session, executor, project, mode)` *(async function)* — "Fail closed for an explicitly Node-directed task submission."
 - `append_mission_event(session, mission_id, event_type)` *(async function)*
 - `transition_mission_state(session, mission, target_state)` *(async function)*
-- `create_task(session, request, executor_online, continue_session_id, requested_by_user_id, requested_by_email, can_approve_push, require_active_binding, mission_id, attempt_reason)` *(async function)*
+- `create_task(session, request, executor_online, continue_session_id, requested_by_user_id, requested_by_email, can_approve_push, require_active_binding, mission_id, attempt_reason, commit)` *(async function)* — "Create a task and its mission."
 - `retry_mission(session, mission_id)` *(async function)*
 - `mark_executor_connected(session, executor_id, connected)` *(async function)*
 - `executor_is_live(executor)` — "Whether an executor should be presented as connected right now."
@@ -1125,12 +1362,16 @@ tests/
 - `upsert_scm_association(session)` *(async function)* — "Declares (or re-declares, or confirms) a project's forge binding."
 - `recover_tasks_after_startup(session)` *(async function)*
 - `get_logs(session, task_id, offset, limit)` *(async function)*
+- `worker_correlation_for_task(session, task_id)` *(async function)*
 - `store_result(session, task_id, result, final_state)` *(async function)*
 - `restart_finished_task(session, task_id)` *(async function)*
 - `create_oauth_authorization_code(session)` *(async function)*
 - `consume_oauth_authorization_code(session, code)` *(async function)*
 - `create_oauth_access_token(session)` *(async function)*
 - `get_oauth_access_token(session, token)` *(async function)* — "The token row, or None when the token may not be used."
+- `create_control_session(session)` *(async function)* — "Persist only the hash of a Control cookie token."
+- `get_control_session(session, token)` *(async function)* — "Resolve a live Control session without touching PBKDF2."
+- `revoke_control_session(session, token)` *(async function)*
 - `inspect_refresh_token(session, token)` *(async function)* — "Classify a presented refresh token without deciding what to do about it."
 - `issue_auth_grant(session)` *(async function)* — "Write one sign-in (or one rotation) and its audit record, in one commit."
 - `revoke_auth_grant(session)` *(async function)* — "Revoke every credential issued under one grant."
@@ -1148,6 +1389,7 @@ tests/
 - `list_mission_events_page(session, mission_id)` *(async function)*
 - `mission_has_attempt_completion(session, mission_id)` *(async function)*
 - `get_recent_logs(session, task_id)` *(async function)* — "The most recent log lines, oldest-first within the slice."
+- `list_running_file_tasks_for_replay(session, executor_id)` *(async function)* — "Outstanding deterministic TEST tasks, replayed on reconnect."
 - `list_tasks_requiring_cancel_replay(session, executor_id)` *(async function)* — "Cancelled tasks whose executor has not yet acknowledged the cancellation."
 - `list_tasks_requiring_control_replay(session, executor_id)` *(async function)* — "Tasks stuck in a pending pause/resume/restart, waiting for a `task.ack`"
 - `forge_decision_public_id(operation_id)` — "The `id` a `ForgeOperationModel` row is exposed under on"
@@ -1202,10 +1444,146 @@ tests/
 - `create_artifact_download_token(session)` *(async function)* — "Store the hash of a freshly minted download token."
 - `get_artifact_download_token(session, token)` *(async function)* — "The live token row for `token`, or None when it is unknown or expired."
 
+### `gateway/app/services/task_error_codes.py`
+
+> Stable, non-sensitive task failure categories exposed to MCP clients.
+
+- `task_failure_code(raw_error)` — "Fail closed for arbitrary errors, including arbitrary CLI exception text."
+
+### `gateway/app/services/worker_admission.py`
+
+> Worker credential verification and atomic transport admission.
+
+- **`WorkerAdmissionError`** *(class)*
+- `authenticated_worker(session, token)` *(async function)* — "Disabled/revoked/unknown credentials are indistinguishable."
+- `canonical_digest(envelope)`
+- `record_admission(session)` *(async function)* — "Fail closed without an independent Gateway project/lease decision."
+
+### `gateway/app/services/worker_dispatch.py`
+
+> Authorize and atomically create exactly one bound Worker analysis.
+
+- **`WorkerDispatchDenied`** *(class)*
+- `serialize(session)` *(async function)*
+- `active_lease(session, worker_id, project_id, repository, control_branch, now)` *(async function)*
+- `eligible_executor(session, project_id, node_id, repository, hub)` *(async function)*
+- `utc(value)`
+- `admit_and_dispatch(session)` *(async function)*
+- `pinned_payload(session, task, correlation, hub)` *(async function)* — "Recheck authority at actual queue dispatch, not just at creation."
+
+### `gateway/app/services/worker_dispatch_candidate.py`
+
+> Fail-closed candidate normalization for future Worker-request dispatch.
+
+- **`WorkerDispatchCandidateDenied`** *(class)* — "Rejected before any executor or authorization lookup."
+- **`WorkerDispatchCandidate`** *(class)*
+- `make_dispatch_candidate(envelope)` — "Validate immutable transport data without treating it as authorization."
+
+### `gateway/app/services/worker_execution_grants.py`
+
+> Operator-issued, time-bounded Worker execution grants.
+
+- **`ExecutionGrantDenied`** *(class)*
+- `grant_active(grant)` — "A grant never widens the Node's own capability decision."
+- `create_execution_grant(session)` *(async function)* — "Issue exactly 8 hours without silently extending an active grant."
+- `revoke_execution_grant(session)` *(async function)* — "Revocation blocks future starts; in-flight cancellation is future work."
+
+### `gateway/app/services/worker_lease_grants.py`
+
+> Transactional Worker lease grants. Callable by an authenticated operator only.
+
+- **`LeaseGrantDenied`** *(class)*
+- `grant_worker_lease(session)` *(async function)* — "Issue one eight-hour lease or return an already-active one, never extend."
+
+### `gateway/app/services/worker_leases.py`
+
+> Fail-closed validation of a Gateway-issued Worker activation lease.
+
+- `lease_is_active(lease)` — "A lease is evidence of authorization only when all bindings match."
+
+### `gateway/app/services/worker_mission_correlations.py`
+
+> Atomic, non-executing correlation of admitted Worker requests.
+
+- **`CorrelationDenied`** *(class)*
+- `reserve_worker_correlation(session)` *(async function)* — "Return the original reservation on exact replay, never a new identity."
+
+### `gateway/app/services/worker_source_verification.py`
+
+> Verify an operator-approved GitHub source ref for Worker task creation.
+
+- **`WorkerSourceDenied`** *(class)* — "The requested source cannot be verified."
+- `require_github_source_tip(candidate)` *(async function)* — "Require the exact source SHA at the approved repository's branch tip."
+
+### `scripts/accept_pr145_interruption.py`
+
+> One-shot live PR145 interruption observer. Run only with explicit operator authorization.
+
+- **`Refuse`** *(class)*
+- `systemctl(*args)`
+- `pid()`
+- `preflight(request_id, inbox, config, expected_root)`
+- `observe(request_id, old_pid, inbox)`
+- `main(argv)`
+
+### `scripts/accept_worker_analyze.py`
+
+> Operator-only live acceptance: publish one Git request, observe twice, read MCP.
+
+- `post(base, path, data, token)`
+- `mcp(base, token, name, arguments)`
+- `git(root, *args)`
+- `publish(report)`
+- `run(args, report)`
+- `main()`
+
+### `scripts/activate_worker_evidence.py`
+
+> Activate devel3 Worker through an SSH tunnel; publish non-secret evidence.
+
+- `post(port, path, payload, token)`
+- `choose_port()`
+- `probe(port)`
+- `run(password_file)`
+- `main()`
+
+### `scripts/agent_release_worker.py`
+
+> Detached, fail-closed local Agent release worker. Managed by systemd --user.
+
+- `cmd(*args)`
+- `digest(path)`
+- `service_pid()`
+- `restart()`
+- `ready(previous_pid, seconds)`
+- `git(root, *args)`
+- `receipt(stage, payload)`
+- `apply(stage)`
+- `main()`
+
+### `scripts/align_file_agent_workspace.py`
+
+> Align the live user's Agent project allowlist with the approved file-test root.
+
+- `main()`
+
 ### `scripts/apply_migrations.py`
 
 > Apply the SQL files in `migrations/`, once each, in filename order.
 
+- `main()`
+
+### `scripts/apply_pr145_gateway.py`
+
+> Root-only, fail-closed application of the PR #145 Gateway patch on frida.
+
+- `digest(path)`
+- `service_running()`
+- `healthy()`
+- `wait_healthy(seconds)`
+- `restart()`
+- `diagnosis(backup)`
+- `apply(stage)`
 - `main()`
 
 ### `scripts/check_contract_compatibility.py`
@@ -1218,6 +1596,125 @@ tests/
 - `baseline_path(document, published)`
 - `main(argv)`
 
+### `scripts/check_pr160_release_baseline.py`
+
+> Read-only release baseline gate for PR #160; never installs or restarts anything.
+
+- `run(*args)`
+- `digest(b)`
+- `main()`
+
+### `scripts/codexbridge_deploy.py`
+
+> Ref-selected code-only release frontend; existing detached workers do the apply.
+
+- `git(*args)`
+- `resolve_ref(ref)` — "Only an explicit local commit SHA or the current tip of an origin branch."
+- `runtime_tree(commit, target)`
+- `bytes_at(commit, path)`
+- `hashes(commit, tree)`
+- `validate_range(base, desired, target, profile)`
+- `last_base(controller)` — "Only a completed, remotely published unified release is a baseline."
+- `ensure_no_pending(controller)`
+- `local_hash(root, name)`
+- `agent_plan(base, desired, before, after)`
+- `gateway_plan(base, desired, before, after)`
+- `schema_gateway_plan(base, desired, before, after)` — "Build the sole additive schema release, without broadening code-only."
+- `privileged_schema_read(command)` — "Run the bounded schema probe with the deployer's sudo convention."
+- `main(argv)`
+
+### `scripts/deploy_agent.py`
+
+> Canonical Agent deploy on devel3. No independent foreground Agent process.
+
+- `cmd(*args)`
+- `required(*args)`
+- `git(path, *args)`
+- `sha(data)`
+- `service_property(name)`
+- `source_bytes(commit, name)`
+- `active_preflight()`
+- `preflight(profile)`
+- `path_for(job_id)`
+- `save(job)`
+- `load(job_id)`
+- `stage(job, manifest)`
+- `start(job, directory)`
+- `fetch(job)`
+- `publish(job)`
+- `reconcile(job)`
+- `main(argv)`
+
+### `scripts/deploy_gateway.py`
+
+> Canonical operator entry point for Frida Gateway code-only deployments.
+
+- `sha(raw)`
+- `run(argv)`
+- `ssh(command)`
+- `file_path(job_id)`
+- `read_manifest()`
+- `git(*args)`
+- `save(record)`
+- `load(job_id)`
+- `remote_dir(job_id)`
+- `preflight()`
+- `stage(job, release)`
+- `start_detached(job)`
+- `fetch_receipt(job)`
+- `publish(job)`
+- `reconcile(job)`
+- `main(argv)`
+
+### `scripts/deploy_pr145_gateway_with_evidence.py`
+
+> LEGACY PR-specific deploy. Use scripts/deploy_gateway.py for every new code-only Gateway release.
+
+- `sha256(data)`
+- `git(*arguments)`
+- `verify_sources()`
+- `run(args, **kwargs)`
+- `publish(report, relative)`
+- `read_receipt(path)`
+- `main(argv)`
+
+### `scripts/diagnose_file_dispatch.py`
+
+> Diagnose the actual systemd --user Agent's deterministic dispatch configuration.
+
+- `inspect_config()`
+- `main()`
+
+### `scripts/diagnose_file_submit.py`
+
+> Read-only diagnosis of the Gateway TEST authorization for CodexBridge.
+
+- `publish_diagnostic(result)` — "Publish strictly projected policy facts; do not publish remote stderr."
+- `main()`
+
+### `scripts/diagnose_gateway_auth_evidence.py`
+
+> Non-secret operational checks and immutable evidence publication.
+
+- `run_check()`
+- `main()`
+
+### `scripts/diagnose_issue_138_admin.py`
+
+> Issue #138: instrument administrative sign-in and /me without leaking tokens.
+
+- `read_credentials(path)`
+- `request(url)`
+- `diagnose(base, credential_file)`
+- `main()`
+
+### `scripts/diagnose_mvp_gateway.py`
+
+> Read-only Gateway/Agent communication diagnostics. Raw logs stay local.
+
+- `run(argv)`
+- `main()`
+
 ### `scripts/discover_projects.py`
 
 > Read-only scan of a directory tree for real git repositories.
@@ -1226,6 +1723,12 @@ tests/
 - `discover(root)`
 - `main(argv)`
 
+### `scripts/enable_file_test_mvp.py`
+
+> Pre-MVP: grant only TEST for codexbridge/devel3 on the live Gateway.
+
+- `main()`
+
 ### `scripts/enroll_node.py`
 
 > Redeem a node-enrollment invite and save the machine token locally.
@@ -1233,6 +1736,47 @@ tests/
 - `enroll(gateway_url, invite_token, display_name)` — "Call `POST /api/v1/nodes/enroll`. Returns the parsed JSON body."
 - `write_machine_token(path, token)` — "Write `token` to `path` with `0600` permissions, creating parent dirs."
 - `main(argv)`
+
+### `scripts/gateway_deploy_worker.py`
+
+> Root worker started by systemd-run, never attached to the operator console.
+
+- `digest(path)`
+- `active()`
+- `health()`
+- `ready(seconds)`
+- `restart()`
+- `stop_gateway()`
+- `start_gateway()`
+- `database_path()`
+- `backup_database(destination)`
+- `apply_control_migration(stage)`
+- `restore_database(source)`
+- `journal_local(backup)`
+- `validate(stage)`
+- `install(source, destination, marker)`
+- `runtime_matches(inventory, overrides)` — "Check the whole approved runtime, with changed paths at their baseline."
+- `apply(stage)`
+- `write_receipt(stage, payload)`
+- `main()`
+
+### `scripts/probe_agent_detached_worker.py`
+
+> Safe live drill: kill the deploy *client*, not the Agent or deploy worker.
+
+- **`ProbeError`** *(class)*
+- `atomically_write(path, data)`
+- `validated_stage(stage)`
+- `probe_worker(stage)`
+- `probe_client(stage)`
+- `drill()`
+- `main(argv)`
+
+### `scripts/prove_file_executor.py`
+
+> End-to-end *local file executor* proof; intentionally no Gateway/WS claim.
+
+- `main()`
 
 ### `scripts/publish_contract.py`
 
@@ -1253,6 +1797,172 @@ tests/
 - `diff_executor_allowed_projects(approved, registry_file, executor_id)` — "Additions to one executor's `allowed_projects` list inside the gateway registry."
 - `diff_local_allowed_projects(approved, allowed_projects_file)`
 - `diff_user_allowed_projects(approved, user_registry_file, user_id)`
+- `main(argv)`
+
+### `scripts/repair_unit_tests_profile.py`
+
+> Provision an isolated Python test runner and bind the local approved profile.
+
+- `main()`
+
+### `scripts/run_agent_mvp_tests.py`
+
+> Run Agent MVP pytest checks and publish a sanitized immutable manifest.
+
+- `git(*arguments)`
+- `publisher_path()`
+- `publish(relative_path, report, publisher)`
+- `main(argv)`
+
+### `scripts/run_deploy_test_with_evidence.py`
+
+> Run a deployment validation and publish a sanitized, verifiable evidence record.
+
+- `git(*args)`
+- `run_validation(command)`
+- `publish(report, relative_path)`
+- `main(argv)`
+
+### `scripts/run_file_ws_evidence.py`
+
+> Run a CodexBridge verification command and always retain evidence.
+
+- `run_evidenced(command)`
+- `main(argv)`
+
+### `scripts/run_issue_138_apply_diagnosis.py`
+
+> Issue #138: classify failed apply without leaking logs, inspect frida health, publish evidence.
+
+- `classify(raw)`
+- `inspect_remote()`
+- `main()`
+
+### `scripts/run_issue_138_baseline_evidence.py`
+
+> Run read-only frida OAuth baseline diagnosis and publish a sanitized manifest.
+
+- `git(*args)`
+- `parse_diagnostic(raw)`
+- `publish(relative_path, report)`
+- `main()`
+
+### `scripts/run_issue_138_evidence.py`
+
+> Issue #138 verification: one command, sanitized evidence published centrally.
+
+- `git(*arguments)`
+- `run_logged(argv, output)`
+- `publisher_path()`
+- `publish(path, report, publisher)`
+- `network_probe(base, output)`
+- `main()`
+
+### `scripts/run_issue_138_stage_evidence.py`
+
+> Stage issue #138 patch on frida and publish a sanitized, immutable ACK.
+
+- `parse_stage_output(raw)`
+- `main()`
+
+### `scripts/update_frida_gateway.py`
+
+> Idempotent Gateway code updater: package -> transfer -> check -> apply -> verify -> publish.
+
+- `sha(data)`
+- `git(*args)`
+- `git_file(revision, filename)`
+- `create_package(directory)`
+- `run(command)`
+- `publish(relative_path, report)`
+- `classify_installed(items, hashes)` — "Fail closed on unrecognized remote bytes; return only files needing update."
+- `operate_remote(stage)` — "Runs under sudo on frida. Strict allowlist; never reads private env."
+- `main()`
+
+### `scripts/verify_agent_deploy_resume.py`
+
+> Non-mutating recovery check for one ALREADY completed Agent deployment.
+
+- **`RecoveryError`** *(class)*
+- `checked(*args)`
+- `snapshot(job_id)`
+- `verify(job_id)`
+- `main(argv)`
+
+### `scripts/verify_file_dispatch_local.py`
+
+> Exercise the real local file dispatcher once with the user Agent configuration.
+
+- `main()`
+
+### `scripts/worker_control_observation_evidence.py`
+
+> Evidence of an ACTIVE user Worker reading its actual Git control branch.
+
+- `main()`
+
+### `scripts/worker_gateway_intake_evidence.py`
+
+> One-shot authorized Git SSH -> Worker -> Gateway admission with safe evidence.
+
+- `test(checks)`
+- `main()`
+
+### `scripts/worker_identity.py`
+
+> Provision/revoke Worker identity on the Gateway; run locally as Gateway operator.
+
+- `write_secret(path, secret)` — "Create once, fail if it exists (never overwrite a deployed credential)."
+- `provision(database_url, worker_id, secret_file)` *(async function)*
+- `revoke(database_url, worker_id)` *(async function)*
+- `bind_project(database_url, project_id, repository)` *(async function)*
+- `main()`
+
+### `scripts/worker_request.py`
+
+> Strict transport-envelope validation before any Gateway admission.
+
+- **`InvalidControlRequest`** *(class)*
+- `validate_envelope(value)` — "Return sanitized, structurally checked request. Never run it locally."
+
+### `scripts/worker_transport_evidence.py`
+
+> One-shot sanitized Worker transport checks, published by shared evidence queue.
+
+- `command(args)`
+- `main()`
+
+### `scripts/worker_user_preflight_evidence.py`
+
+> Validate developer-owned Worker installation and publish sanitized evidence.
+
+- `run(args, timeout)`
+- `main()`
+
+### `scripts/worker_watch.py`
+
+> Read-only GitHub control-branch observer for explicitly activated projects.
+
+- `github_json(path, token)`
+- `git_ssh_control(repository, branch, project)` — "Read private or public control branch with SSH Git (no GitHub API token)."
+- `active_projects(state_file)`
+- `observe(project, repository, branch, token)`
+- `read_validated_requests(observation, token)` — "Read blobs by immutable Git SHA, never by a moving branch reference."
+- `gateway_intake(gateway_url, worker_token, observation, envelope)` — "Forward data to Gateway for admission, never execute a local command."
+- `poll_once(state_file, token)`
+- `credential_env(name)` — "Prefer a root-provisioned credential file, never print its contents."
+- `main(argv)`
+
+### `scripts/workerctl.py`
+
+> Configure a LOCAL CodexBridge Worker project's eight-hour monitoring window.
+
+- **`WorkerctlError`** *(class)* — "Operator-actionable state or configuration error (fail closed)."
+- `register(state, project, repository, branch, now)`
+- `enable(state, project, now)`
+- `disable(state, project, now)`
+- `list_projects(state, now)`
+- `default_state_file()`
 - `main(argv)`
 
 ### `shared/policy.py`
@@ -1472,6 +2182,7 @@ tests/
   - `__init__(self)` *(method)*
   - `send_json(self, payload)` *(async method)*
 - `factory()` *(async function)*
+- `test_stale_disconnect_does_not_unregister_reconnected_executor(factory)` *(async function)*
 - `test_register_replays_pending_cancel_before_dispatch(factory)` *(async function)*
 - `test_register_replays_a_pending_pause_that_never_got_an_ack(factory)` *(async function)* — "council 2026-08-18, "the sweep skeptic" / "the second caller": a task"
 - `test_register_replays_pending_resume_and_restart_too(factory)` *(async function)*
@@ -1480,6 +2191,9 @@ tests/
 - `test_cancel_replay_still_happens_within_max_age(factory)` *(async function)*
 - `test_control_replay_expires_after_max_age(factory)` *(async function)* — "issue #17 council round 1, "the sweep skeptic": unlike cancel replay,"
 - `test_control_replay_still_happens_within_max_age(factory)` *(async function)*
+- `test_reconnect_replays_only_running_file_task_and_preserves_slot(factory)` *(async function)* — "Only an outstanding deterministic TEST file task is redelivered."
+- `test_reconnect_orphan_finishes_gateway_task_without_second_execution(factory, tmp_path)` *(async function)* — "Gateway replay + real Agent handler + durable receipt + terminal DB state."
+- `test_dispatch_carries_only_persisted_sensitive_approval(factory)` *(async function)*
 
 ### `tests/integration/test_agent_ws_discovery.py`
 
@@ -1712,6 +2426,7 @@ tests/
 - `test_the_report_and_the_endpoints_agree(api, who)` *(async function)* — "The claim the whole endpoint exists for."
 - `test_the_administrative_action_describes_what_the_list_endpoint_does(api)` *(async function)* — "`sessions.readAllProjects` is administrative because it crosses projects."
 - `test_the_administrative_action_describes_what_the_missions_list_endpoint_does(api)` *(async function)* — "`missions.readAllProjects` mirrors `sessions.readAllProjects` — same widening."
+- `test_successful_sign_in_exposes_only_numeric_phase_timings(api)` — "Issue #138: a real client can separate KDF from SQLite without secrets."
 
 ### `tests/integration/test_authorization_routes.py`
 
@@ -1774,10 +2489,16 @@ tests/
 - `seed_resource(factory)` *(async function)*
 - `seed_project(factory)` *(async function)*
 - `grant(factory)` *(async function)*
+- `csrf_headers(api)`
+- `test_control_login_sets_scoped_secure_session_and_csrf_cookies(api)` *(async function)*
+- `test_control_login_derives_password_once_then_navigation_reuses_session(api, monkeypatch)` *(async function)*
+- `test_control_session_logout_revokes_reusable_session(api)` *(async function)*
 - `test_control_home_requires_a_credential(api)` *(async function)*
 - `test_control_home_with_a_wrong_password_is_refused(api)` *(async function)*
 - `test_control_home_without_the_admin_scope_is_forbidden(api)` *(async function)*
 - `test_control_home_with_the_admin_scope_is_allowed(api)` *(async function)* — "Positive control for the previous three: the credential and scope alone are sufficient."
+- `test_control_navigation_marks_the_current_destination(api)` *(async function)*
+- `test_node_detail_has_nodes_navigation_breadcrumb_and_real_status_facts(api)` *(async function)*
 - `test_control_home_escapes_a_hostile_display_name(api)` *(async function)*
 - `test_control_home_counts_pending_candidates(api)` *(async function)*
 - `test_control_node_detail_requires_a_credential(api)` *(async function)*
@@ -1785,13 +2506,17 @@ tests/
 - `test_control_node_detail_renders_capabilities_for_an_admin(api)` *(async function)* — "Positive control for the previous two."
 - `test_control_node_detail_escapes_a_hostile_resource_path_and_suggested_name(api)` *(async function)*
 - `test_control_node_detail_shows_the_candidate_resource_path(api)` *(async function)* — "The one authorized surface `resourcePath` may appear on (docs/api/README.md)."
+- `test_control_node_detail_bounds_long_candidate_values_without_losing_access(api)` *(async function)*
 - `test_control_node_detail_paginates_discovered_candidates(api)` *(async function)*
 - `test_control_node_detail_shows_a_grant_form_for_an_adopted_unauthorized_project(api)` *(async function)* — "`ADOPTED` with no capability grant yet has no `project_authorizations`"
 - `test_control_node_detail_shows_active_capabilities_and_a_revoke_form(api)` *(async function)*
 - `test_control_node_detail_warns_that_modify_and_deliver_need_more_than_admin_scope(api)` *(async function)*
 - `test_control_node_detail_mints_no_audit_event(api)` *(async function)* — "Reading a page, and the token minted for its own fetch() calls, are not audited."
-- `test_control_node_detail_embeds_a_real_bearer_token_for_its_own_fetch_calls(api)` *(async function)* — "The page-scoped token is an ordinary row in the same table `/api/v1/**` reads."
+- `test_control_node_detail_does_not_embed_a_bearer_token(api)` *(async function)*
 - `test_project_adopted_from_control_can_be_targeted_by_mcp_node_and_project(api)` *(async function)* — "The Control-panel adoption state is exactly what MCP later consumes."
+- `test_control_write_rejects_missing_invalid_and_cross_origin_csrf(api)` *(async function)*
+- `test_control_origin_explicit_port_is_exact_and_does_not_change_public_base_url(api, monkeypatch)` *(async function)*
+- `test_control_write_rejects_a_session_without_decision_scope(api)` *(async function)*
 - `test_control_invite_requires_a_credential(api)` *(async function)*
 - `test_control_invite_without_the_admin_scope_is_forbidden(api)` *(async function)*
 - `test_control_invite_renders_warning_when_principal_lacks_invite_permission(api, monkeypatch)` *(async function)*
@@ -2230,6 +2955,16 @@ tests/
 - `test_cancel_reminder_happy_path(db_session, monkeypatch)` *(async function)*
 - `test_an_unconfigured_gateway_still_serves_submit_codex_task_normally(db_session, monkeypatch)` *(async function)* — "The most important test in this file: reminders being unconfigured,"
 
+### `tests/integration/test_mcp_transport.py`
+
+> Deterministic Streamable HTTP lifecycle checks for the MCP endpoint.
+
+- `test_mcp_lifecycle_accepts_notifications_and_read_tool(monkeypatch)`
+- `test_mcp_invalid_json_is_jsonrpc_parse_error()`
+- `test_mcp_non_object_json_is_jsonrpc_invalid_request()`
+- `test_mcp_authorization_refusals_are_structured_jsonrpc_errors(monkeypatch, detail)` — "A deterministic policy refusal is not an HTTP 500 or a bare detail."
+- `test_mcp_configuration_http_exception_is_structured_without_http_500(monkeypatch)`
+
 ### `tests/integration/test_missions.py`
 
 > Missions: durable operator intent with TaskModel execution attempts.
@@ -2369,6 +3104,13 @@ tests/
 - `test_the_browser_login_form_has_an_attempt_ceiling(browser, monkeypatch)` — "`/oauth/authorize` was the one auth endpoint with no limiter at all."
 - `test_no_request_handler_derives_a_key_on_the_event_loop()` — "The threadpool hop has to be unforgettable, not merely present."
 - `test_no_module_outside_the_registry_verifies_a_password_itself()` — "The guard has to be unforgettable, not merely present."
+- `test_browser_login_shows_progress_and_avoids_duplicate_submits(browser)`
+- `test_browser_oauth_issues_rotating_refresh_grant(browser)`
+- `test_browser_oauth_refresh_replay_revokes_grant(browser)`
+- `test_browser_refresh_cannot_cross_client_or_expand_scopes(browser, monkeypatch)`
+- `test_browser_refresh_opt_out_and_metadata(browser, monkeypatch)`
+- `test_mobile_endpoint_cannot_redeem_browser_refresh(browser)`
+- `test_browser_refresh_respects_absolute_deadline(browser, monkeypatch)`
 
 ### `tests/integration/test_probes.py`
 
@@ -2655,6 +3397,7 @@ tests/
 - `test_mcp_cancel_of_a_pending_control_state_writes_cancelled(db_session, pending_state)` *(async function)* — "Review of #17's own delivery: `cancel_codex_task` matched only RUNNING,"
 - `test_mcp_cancel_records_who_cancelled_it(db_session, initial_state, connect_executor, slot_was_held)` *(async function)* — "issue #17 council round 1, "the second caller": HTTP `/stop` records"
 - `test_startup_recovery_marks_running_as_lost(db_session)` *(async function)*
+- `test_startup_recovery_expires_waiting_human_mission(db_session)` *(async function)*
 - `test_startup_recovery_marks_pending_control_states_as_lost(db_session, pending_state)` *(async function)* — "council 2026-08-18, round 2, "the second caller": issue #16 added these"
 - `mcp_hub_factory()` *(async function)* — "A session factory over a fresh database, seeded like `db_session` but"
 - `test_mcp_approve_dispatches_to_a_connected_idle_executor(mcp_hub_factory)` *(async function)* — "Issue #20 asks this of the REST path specifically because the MCP"
@@ -2667,6 +3410,11 @@ tests/
 - `test_mcp_continue_codex_session_dispatches_to_a_connected_idle_executor(mcp_hub_factory)` *(async function)* — "Issue #24: unlike its sibling `submit_codex_task` (same file), this"
 - `test_mcp_continue_codex_session_leaves_task_queued_when_the_executor_is_offline(mcp_hub_factory)` *(async function)* — "No regression on the pre-existing (disconnected) case: an offline"
 - `test_mcp_continue_codex_session_at_capacity_does_not_dispatch(mcp_hub_factory)` *(async function)* — "A connected executor already at its concurrency limit must not be sent"
+- `test_failed_pre_runner_denial_is_visible_as_safe_code(db_session)` *(async function)*
+- `test_failed_runner_exception_never_exposes_error_text(db_session)` *(async function)*
+- `test_failed_legacy_result_without_error_has_safe_fallback(db_session)` *(async function)*
+- `test_bound_analysis_rolls_back_with_caller_transaction(db_session, monkeypatch)` *(async function)*
+- `test_explicit_branch_result_requires_agent_proof(db_session, case)` *(async function)*
 
 ### `tests/integration/test_task_status_and_list_read_surfaces.py`
 
@@ -2696,6 +3444,37 @@ tests/
 - `test_submit_codex_task_eta_reflects_real_history(db_session)` *(async function)*
 - `test_submit_codex_task_queue_wait_seconds_present_when_target_executor_saturated(db_session)` *(async function)* — "T900's `max_concurrent_tasks` is 1 (fixture) -- unlike T610, so this"
 - `test_submit_codex_task_keeps_every_pre_existing_field_unchanged(db_session)` *(async function)*
+
+### `tests/integration/test_worker_dispatch.py`
+
+> Git envelope -> real intake/store/Hub -> pinned Agent -> MCP result.
+
+- **`Socket`** *(class)*
+  - `__init__(self)` *(method)*
+  - `send_json(self, value)` *(async method)*
+  - `send(self, value)` *(async method)*
+- `git(root, *args)`
+- `setup(tmp_path, monkeypatch)` *(async function)*
+- `submit(factory, body, token)` *(async function)*
+- `count(factory, model)` *(async function)*
+- `test_concurrent_replay_real_dispatch_agent_and_mcp(setup)` *(async function)*
+- `test_denials_never_create_task(setup, denial)` *(async function)*
+- `test_identity_conflict(setup)` *(async function)*
+- `test_task_creation_rollback(setup, monkeypatch)` *(async function)*
+- `test_queued_task_revalidated_after_grant_revocation(setup)` *(async function)*
+- `test_agent_refuses_missing_commit(setup)` *(async function)*
+- `test_git_observed_twice_via_worker_transport(setup, tmp_path, monkeypatch)` *(async function)* — "Real immutable Git blobs, Worker HTTP client, real Gateway intake."
+
+### `tests/unit/test_accept_pr145_interruption.py`
+
+> Non-disruptive tests of the PR145 live interruption observer.
+
+- `test_rejects_invalid_request_id(tmp_path)`
+- `test_refuses_used_request_id(tmp_path, monkeypatch)`
+- `test_observer_refuses_already_completed_task_without_restart(tmp_path, monkeypatch)`
+- `test_live_interruption_receipt_must_match_original_instruction(tmp_path, monkeypatch)`
+- `test_rejects_unexpected_profile_before_restart(tmp_path, monkeypatch)`
+- `test_live_markers_visible_and_detached_evidence_path(tmp_path, monkeypatch, capsys)`
 
 ### `tests/unit/test_agent_announcement.py`
 
@@ -2728,6 +3507,15 @@ tests/
 - `test_a_symlinked_directory_outside_root_is_never_followed(tmp_path)` — "`walk_for_git_repos` never follows a symlink -- this proves the"
 - `test_the_resolved_id_matches_what_discover_projects_would_suggest(tmp_path)` — "Consistency property this module's own docstring promises: an id a"
 
+### `tests/unit/test_agent_detach_probe.py`
+
+> No-systemd regressions for the safe detached Agent worker drill.
+
+- `test_private_probe_worker_writes_receipt(tmp_path, monkeypatch)`
+- `test_worker_refuses_repeated_receipt(tmp_path, monkeypatch)`
+- `test_worker_refuses_arbitrary_stage(tmp_path, monkeypatch)`
+- `test_client_start_failure_does_not_ack(tmp_path, monkeypatch)`
+
 ### `tests/unit/test_agent_discovery.py`
 
 > `AgentService._scan_root`/`_discovery_loop` -- issue #73 Stage 3.
@@ -2744,6 +3532,8 @@ tests/
 - `test_scan_root_ignores_a_directory_with_no_git(tmp_path)` *(async function)*
 - `test_scan_root_never_follows_a_symlink_out_of_root(tmp_path)` *(async function)* — "Same guarantee `test_agent_auto_project.py` proves for"
 - `test_scan_root_finds_a_nested_submodule_as_its_own_candidate(tmp_path)` *(async function)* — "CLAUDE.md's own project-scope rule: monorepo submodules are separate"
+- `test_scan_root_skips_protected_credential_tree_without_stat(tmp_path, monkeypatch)` *(async function)* — "A protected credential entry must be excluded before is_dir/stat."
+- `test_scan_root_continues_past_unreadable_entry(tmp_path, monkeypatch)` *(async function)* — "PermissionError on an individual stat does not discard other repos."
 - `test_scan_root_returns_none_when_the_walk_itself_fails(tmp_path, monkeypatch)` *(async function)* — "A scan failure (e.g. a permission error surfacing as an exception"
 - `test_discovery_loop_is_a_noop_when_no_roots_are_configured()` *(async function)* — "The shipped default (`discovery_roots=[]`) preserves today's"
 - `test_discovery_loop_sends_one_envelope_per_root(tmp_path)` *(async function)* — "Protects against a single giant payload for every root: a slow or"
@@ -2760,6 +3550,23 @@ tests/
 - `test_raises_when_the_file_is_readable_by_group(tmp_path)`
 - `test_raises_when_the_file_is_empty(tmp_path)`
 - `test_a_correctly_permissioned_file_actually_works(tmp_path)` — "The positive control sitting next to every refusal above: `0600` is"
+
+### `tests/unit/test_agent_pr160_release_profile.py`
+
+> The PR160 Agent release cannot silently expand the PR145 release scope.
+
+- `test_agent_profiles_are_separate_and_bounded()`
+- `test_agent_staging_uses_only_manifest_profile_files(tmp_path, monkeypatch)`
+- `test_worker_rejects_profile_path_mismatch_before_any_live_action(tmp_path)`
+
+### `tests/unit/test_agent_resume_recovery.py`
+
+> Agent deployment recovery acceptance, with no live service mutation.
+
+- `test_recovery_from_detached_worker_receipt_without_second_start(tmp_path, monkeypatch)` — "Client vanished with a pending job; detached worker finishes independently."
+- `test_recovery_checker_rejects_unpublished_job(tmp_path, monkeypatch)`
+- `test_recovery_checker_does_not_mutate_live_state(monkeypatch)`
+- `test_recovery_checker_detects_changed_pid(monkeypatch)`
 
 ### `tests/unit/test_agent_service.py`
 
@@ -2807,6 +3614,8 @@ tests/
 - `test_gh_issue_ref_with_a_binding_resolves_through_the_forge(tmp_path, monkeypatch)` *(async function)* — "Positive control: a bound project's `gh:N` reaches `gh issue view`"
 - `test_gh_issue_ref_without_the_local_allow_forge_operations_switch_is_refused(tmp_path)` *(async function)* — "The same machine-level kill switch a forge WRITE respects also gates"
 - `test_gh_issue_body_never_reaches_policy_evaluation(tmp_path, monkeypatch)` *(async function)* — "THE invariant B4 is explicit must hold: an issue's third-party,"
+- `test_sensitive_dispatch_requires_exact_gateway_approval(tmp_path, policy_level, sensitive_approval_granted, expected_error)` *(async function)* — "Even an analyze request can mention a sensitive operation in a negation."
+- `test_explicit_branch_execution_lifecycle(tmp_path, case)` *(async function)*
 
 ### `tests/unit/test_agent_service_materialize.py`
 
@@ -2825,6 +3634,8 @@ tests/
 > The migration runner, exercised against real throwaway databases.
 
 - `run(db, *args)`
+- `test_selective_migration_fails_closed_when_another_migration_is_pending(tmp_path)`
+- `test_selective_migration_rejects_unknown_name(tmp_path)`
 - `legacy_db(tmp_path)` — "A database as `create_all` would have left it before issue #12."
 - `columns(db, table)`
 - `tables(db)`
@@ -2841,9 +3652,29 @@ tests/
 - `test_engine_and_delivery_columns_default_existing_rows_to_codex(legacy_db)` — "0008: an existing row must read back as what it always was -- a plain"
 - `test_control_plane_seeds_one_node_per_existing_executor(legacy_db)` — "0009: an existing deployment must come up with its fleet already"
 - `test_control_plane_grants_nothing_by_existing_alone(legacy_db)` — "0009 must create the authorization plane EMPTY."
+- `test_control_sessions_migration_preserves_existing_data_and_is_idempotent(legacy_db)` — "0025 adds the browser-session store without rewriting the adopted base."
 - `test_durable_mission_migration_backfills_existing_tasks(legacy_db)` — "0017 turns pre-Mission tasks into durable Mission aggregates."
 - `test_durable_mission_migration_keeps_timeline_append_only_order(legacy_db)` — "0017 writes material events once; a no-op rerun must not duplicate them."
 - `test_control_plane_refuses_a_database_without_executors_before_touching_it(tmp_path)` — "A wrong database must be left untouched, not half-migrated."
+
+### `tests/unit/test_canonical_gateway_deploy.py`
+
+> Canonical gateway deploy: deterministic tests, no SSH or live service changes.
+
+- `checksum(raw)`
+- `simulated(tmp_path, monkeypatch)`
+- `test_worker_deploy_and_idempotency(simulated, monkeypatch)`
+- `test_schema_migration_runs_after_staged_migration_is_installed(tmp_path, monkeypatch)`
+- `test_migration_runner_does_not_traverse_private_operator_stage(tmp_path, monkeypatch)`
+- `test_schema_bundle_is_real_end_to_end_with_sqlite_and_runner(tmp_path, monkeypatch)` — "The schema profile exercises the real manifest, SQL and runner together."
+- `test_worker_rolls_back_after_failed_health(simulated, monkeypatch)`
+- `test_worker_detects_rollback_failure(simulated, monkeypatch)`
+- `test_unknown_baseline_never_restarts(simulated, monkeypatch)`
+- `test_manifest_tamper_never_restarts(simulated, monkeypatch)`
+- `test_local_ids_and_resume_reference(tmp_path, monkeypatch)`
+- `test_receipt_rejects_untrusted_values(tmp_path, monkeypatch)`
+- `test_disconnected_remote_is_not_relaunched(tmp_path, monkeypatch)`
+- `test_publish_failure_not_misreported_as_success(tmp_path, monkeypatch)`
 
 ### `tests/unit/test_capability_vocabulary.py`
 
@@ -2897,6 +3728,11 @@ tests/
 - `test_build_command_workspace_write_is_also_passed_through()`
 - `test_build_command_resume_branch_never_gets_a_sandbox_flag()` — "`codex exec resume --help` lists no `-s`/`--sandbox` option (confirmed"
 - `test_run_task_refuses_a_sandbox_value_this_codebase_never_passes()` *(async function)* — "`danger-full-access` is a real, accepted `codex exec -s` value — exactly"
+- `test_oversized_ndjson_event_does_not_abort_codex_subprocess(tmp_path, monkeypatch)` *(async function)* — "Regression for live task #158: long command-output event >64 KiB."
+
+### `tests/unit/test_codexbridge_user.py`
+
+- `test_list_users_does_not_prompt_or_expose_password_hash(tmp_path)`
 
 ### `tests/unit/test_config_settings.py`
 
@@ -2907,6 +3743,46 @@ tests/
 - `test_a_negative_replay_window_is_rejected(field)`
 - `test_settings_ignores_unknown_or_cross_prefixed_env_fields()`
 - `test_agent_settings_ignores_unknown_env_fields()`
+
+### `tests/unit/test_control_session_store.py`
+
+> Deterministic properties of the isolated Control session store.
+
+- `db()` *(async function)*
+- `test_control_session_is_hashed_reusable_and_revocable(db)` *(async function)*
+- `test_control_session_enforces_absolute_and_idle_expiry(db)` *(async function)*
+
+### `tests/unit/test_db_session.py`
+
+- `test_sqlite_connection_waits_for_writers_and_uses_wal(tmp_path)`
+- `test_sqlite_memory_connection_keeps_memory_journal(tmp_path)`
+
+### `tests/unit/test_deploy_agent.py`
+
+> Canonical Agent deployment regression tests — no live systemd or Git changes.
+
+- `sha(data)`
+- `test_check_is_read_only(monkeypatch, capsys)`
+- `test_bad_id_is_rejected()`
+- `test_closed_terminal_reconciliation_never_restarts(tmp_path, monkeypatch)`
+- `test_publication_failure_not_called_success(tmp_path, monkeypatch)`
+- `release(tmp_path, monkeypatch)`
+- `test_worker_deploy_creates_release_commit(release)`
+- `test_worker_rollback_after_unhealthy_restart(release, monkeypatch)`
+- `test_worker_failed_rollback_reports_failure(release, monkeypatch)`
+- `test_worker_mismatched_worktree_is_rejected_before_changes(release)`
+- `test_worker_wrong_config_branch_rejected(release)`
+
+### `tests/unit/test_deploy_test_evidence.py`
+
+> Deployment validation evidence must fail closed and never publish raw logs.
+
+- `test_successful_local_validation_requires_publication(tmp_path)`
+- `test_failure_is_not_turned_into_success(tmp_path)`
+- `test_publisher_absence_blocks(tmp_path)`
+- `test_publisher_requires_remote_ack(tmp_path)`
+- `test_publisher_accepts_exact_remote_ack(tmp_path)`
+- `test_publisher_rejects_push_failure(tmp_path)`
 
 ### `tests/unit/test_discover_projects.py`
 
@@ -2985,6 +3861,69 @@ tests/
 - `test_main_reports_a_refused_invite_and_writes_nothing(tmp_path, monkeypatch)`
 - `test_main_strips_a_trailing_slash_from_the_gateway_url(monkeypatch, tmp_path)`
 
+### `tests/unit/test_evidence_query.py`
+
+> Read-only manifest query regression tests: no secrets, paths or execution.
+
+- `sample_run(tmp_path)`
+- `test_reader_returns_sanitized_failed_manifest(tmp_path)`
+- `test_reader_denies_unlisted_project_and_path_injection(tmp_path)`
+- `test_agent_evidence_query_roundtrip_without_execution(tmp_path)` *(async function)*
+- `test_hub_rejects_wrong_executor_and_unknown_correlation()` *(async function)*
+- `test_execution_lifecycle_publisher_ack_and_correlation(tmp_path, ack)`
+
+### `tests/unit/test_file_executor.py`
+
+> Contract tests for deterministic file-based execution; use real subprocesses.
+
+- `setup(tmp_path)`
+- `add(inbox, request, branch, profile)`
+- `test_success_and_done(tmp_path)`
+- `test_failure_and_timeout(tmp_path)`
+- `test_reject_wrong_branch_and_unlisted_profile(tmp_path)`
+- `test_recovery_fails_closed_without_replay(tmp_path)`
+- `test_invalid_fields_rejected(tmp_path)`
+- `test_duplicate_result_never_executes_twice(tmp_path)`
+- `test_two_processes_share_atomic_claim(tmp_path)` — "Actual multiprocessing: a single instruction is executed once."
+- `test_wrong_checkout_branch_refused(tmp_path)`
+
+### `tests/unit/test_file_negative_mvp.py`
+
+> Negative MVP contract: no unauthorized command, project or replay executes.
+
+- `harness(tmp_path)`
+- `payload(**fields)`
+- `dispatch(h, request)`
+- `test_denied_requests_never_execute_or_create_inbox(harness, change, expected)`
+- `test_other_workspace_and_unsafe_config_are_denied(harness, tmp_path)`
+- `test_private_inbox_is_required(harness)`
+- `test_identical_replay_returns_same_receipt_without_rerun(harness)`
+- `test_reused_request_id_with_modified_instruction_fails_closed(harness)`
+- `test_interrupted_running_request_is_not_reexecuted(harness)`
+- `test_reconnect_recovers_orphan_running_without_reexecution(harness)`
+- `test_reconnect_rejects_changed_orphan_instruction(harness)`
+
+### `tests/unit/test_file_ws_adapter.py`
+
+> Real deterministic dispatch through AgentService and the existing WS envelope.
+
+- **`CapturedWebSocket`** *(class)*
+  - `__init__(self)` *(method)*
+  - `send(self, message)` *(async method)*
+- `workspace(tmp_path)`
+- `envelope()`
+- `test_ws_dispatch_executes_and_replays_without_second_run(tmp_path)` *(async function)*
+- `test_ws_file_mode_denies_modify_and_unknown_profile(tmp_path)` *(async function)*
+- `test_ws_file_mode_denies_unconfigured_agent(tmp_path)` *(async function)*
+
+### `tests/unit/test_file_ws_evidence.py`
+
+> Evidence harness must preserve failures and retain provenance even on errors.
+
+- `test_failure_retains_manifest_and_original_exit_code(tmp_path)`
+- `test_success_also_retains_manifest(tmp_path)`
+- `test_timeout_records_failure_evidence(tmp_path)`
+
 ### `tests/unit/test_forge_github.py`
 
 > `forge.github.run_forge_operation` -- argv assembly, the kill switch, local
@@ -3036,6 +3975,16 @@ tests/
 - `test_a_non_github_remote_is_refused(tmp_path, monkeypatch)` *(async function)* — "A remote that parses as a URL but is not GitHub at all -- this module"
 - `test_the_check_runs_for_a_write_kind_too_not_only_reads(tmp_path, monkeypatch)` *(async function)* — "Positive-adjacent: the mismatch refusal is not special-cased to reads."
 - `test_the_check_is_local_and_uses_its_own_configured_timeout(tmp_path, monkeypatch)` *(async function)* — "`forge_remote_check_timeout_seconds` is threaded through, distinct"
+
+### `tests/unit/test_gateway_new_file_release.py`
+
+> Regression tests for explicit create-only Gateway release entries.
+
+- `digest(data)`
+- `entry(path, before, after)`
+- `test_new_file_install_is_exclusive_and_preserves_owner_mode(tmp_path)`
+- `test_rollback_only_deletes_new_file_when_hash_matches(tmp_path, monkeypatch, new_file_changed)`
+- `test_new_file_creation_does_not_modify_existing_file(tmp_path, monkeypatch)`
 
 ### `tests/unit/test_gh_tool.py`
 
@@ -3139,6 +4088,31 @@ tests/
 - `test_build_task_instruction_without_an_issue_has_no_untrusted_block()`
 - `test_build_task_instruction_separates_operator_words_from_issue_content()`
 
+### `tests/unit/test_issue_138_baseline_evidence.py`
+
+> Issue #138: fail closed on incomplete or malformed remote baseline reports.
+
+- `report()`
+- `test_complete_report_parses_only_known_fields()`
+- `test_diagnostic_missing_file_is_rejected()`
+- `test_incomplete_or_invalid_hash_is_rejected()`
+- `test_historical_version_requires_commit_id()`
+
+### `tests/unit/test_issue_138_diagnostics.py`
+
+> Issue #138 — deterministic administrative latency diagnostic contract.
+
+- `test_credentials_use_existing_admin_ini_without_exposing_password(tmp_path)`
+- `test_report_has_only_status_and_per_stage_timings(monkeypatch, tmp_path)`
+- `test_rejected_login_does_not_call_me(monkeypatch, tmp_path)`
+
+### `tests/unit/test_issue_138_stage_evidence.py`
+
+> Issue #138 staging evidence rejects incomplete or ambiguous stage output.
+
+- `test_stage_output_reports_single_release_and_commit()`
+- `test_stage_output_refuses_missing_or_multiple_provenance(text)`
+
 ### `tests/unit/test_issue_materialize.py`
 
 > `materialize_epic` and the shared numbering scanner -- issue #78, Commit 2c.
@@ -3162,6 +4136,15 @@ tests/
 - `test_render_epic_markdown_exact_bytes_for_epic_and_two_issues()`
 - `test_render_epic_markdown_with_no_issues_and_no_description()`
 - `test_render_epic_markdown_is_deterministic_regardless_of_input_order()`
+
+### `tests/unit/test_iteration_runner.py`
+
+- `write_manifest(tmp_path, **overrides)`
+- `test_manifest_parses_timezone_and_round(tmp_path)`
+- `test_manifest_requires_timezone(tmp_path)`
+- `test_manifest_refuses_unsafe_run_id(tmp_path)`
+- `test_result_name_is_unique_by_run_and_round(tmp_path)`
+- `test_safe_script_refuses_path_escape(tmp_path)`
 
 ### `tests/unit/test_main_import.py`
 
@@ -3201,6 +4184,23 @@ tests/
 - `test_dirty_operator_checkout_is_never_cleaned(tmp_path)` *(async function)*
 - `test_cleanup_preserves_dirty_mission_work(tmp_path)` *(async function)*
 - `test_unowned_existing_path_is_refused(tmp_path)` *(async function)*
+
+### `tests/unit/test_mvp_agent_ws_lifecycle.py`
+
+> MVP regression tests for the existing Agent WebSocket task lifecycle.
+
+- **`Socket`** *(class)*
+  - `__init__(self)` *(method)*
+  - `send(self, message)` *(async method)*
+- **`Runner`** *(class)*
+  - `__init__(self)` *(method)*
+  - `mark_dispatched(self, task_id)` *(method)*
+  - `forget(self, task_id)` *(method)*
+  - `run_task(self, **kwargs)` *(async method)*
+- `dispatch(task_id)`
+- `service_for(tmp_path)`
+- `test_dispatch_ack_precedes_result(tmp_path)` *(async function)*
+- `test_concurrent_duplicate_dispatch_does_not_restart_task(tmp_path)` *(async function)*
 
 ### `tests/unit/test_node_enrollment.py`
 
@@ -3258,6 +4258,18 @@ tests/
 - `test_keyword_and_preauthorized_push_is_one_decision_not_two()` — "A "push " hit plus a matching `delivery` must not stack into two"
 - `test_no_other_sensitive_keyword_is_ever_preauthorized()`
 
+### `tests/unit/test_pr145_gateway_deploy.py`
+
+> No live services, SSH or evidence repository are accessed by these tests.
+
+- `test_receipt_rejects_unexpected_fields_and_values(tmp_path)`
+- `environment(tmp_path, monkeypatch)`
+- `test_patch_happy_path_and_idempotency(environment, monkeypatch)`
+- `test_patch_rolls_back_when_new_gateway_never_becomes_healthy(environment, monkeypatch)`
+- `test_patch_reports_failed_rollback(environment, monkeypatch)`
+- `test_unknown_existing_baseline_rejected_without_restart(environment, monkeypatch)`
+- `test_bad_staging_hash_rejected_before_touching_gateway(environment)`
+
 ### `tests/unit/test_rate_limiter_bounds.py`
 
 > The limiter's key space must be bounded, or it becomes the resource exhausted.
@@ -3291,6 +4303,8 @@ tests/
 
 - `test_probe_reports_unavailable_when_binary_not_on_path(monkeypatch, runner_cls, bin_field)` *(async function)*
 - `test_probe_reports_available_and_the_parsed_version(monkeypatch, runner_cls, bin_field)` *(async function)*
+- `test_codex_probe_checks_authentication_without_exposing_output(monkeypatch, returncode, expected)` *(async function)*
+- `test_codex_probe_authentication_timeout(monkeypatch)` *(async function)*
 - `test_probe_survives_oserror_without_raising(monkeypatch, runner_cls, bin_field)` *(async function)*
 - `test_probe_survives_a_timeout_without_raising(monkeypatch, runner_cls, bin_field, timeout_module)` *(async function)*
 - `test_probe_detail_never_carries_the_configured_binary_path(monkeypatch, runner_cls, bin_field)` *(async function)* — "`detail` is meant to explain a probe failure to an operator, never to"
@@ -3323,10 +4337,51 @@ tests/
 - `test_mission_issue_snapshots_table_is_registered()`
 - `test_required_tables_cannot_fire_at_boot_today()` — "`REQUIRED_TABLES` is documentation, not a boot gate — pinned, not fixed."
 
+### `tests/unit/test_schema_preflight.py`
+
+> The schema preflight is privileged read-only and fail-closed.
+
+- `result(code, stdout, stderr)`
+- `test_schema_read_uses_noninteractive_sudo_without_secrets(monkeypatch)`
+- `test_schema_read_requests_password_only_after_sudo_auth_failure(monkeypatch)`
+- `test_schema_read_rejected_password_fails_closed(monkeypatch)`
+- `test_schema_read_does_not_prompt_for_non_auth_failure(monkeypatch)`
+- `test_schema_read_reports_ssh_category_without_raw_stderr(monkeypatch)`
+- `test_schema_probe_is_read_only_and_cannot_leak_config_or_db(monkeypatch)`
+
 ### `tests/unit/test_security.py`
 
 - `test_ensure_within_root_blocks_escape(tmp_path)`
 - `test_log_redaction()`
+- `test_public_text_redaction_hides_filesystem_paths(text)`
+- `test_public_text_redaction_keeps_logical_project_and_node_names()`
+
+### `tests/unit/test_unified_deploy.py`
+
+> Pinned release selection and isolated deployment safety, no live services.
+
+- `git(root, *args)`
+- `source(tmp_path, monkeypatch)`
+- `test_remote_branch_pinned_without_checkout_change(source)`
+- `test_agent_plan_preserves_branch_and_supports_new_file(source)`
+- `test_local_only_runtime_change_blocks(source)`
+- `test_gateway_plan_checks_unchanged_and_changed_bytes(source, monkeypatch)`
+- `test_schema_change_denied(source)`
+- `test_cli_check_never_apply_and_apply_uses_exact_pin(source, monkeypatch, tmp_path)`
+- `test_agent_actual_git_new_module_and_rollback(source, tmp_path, monkeypatch, ready)`
+- `test_pending_receipt_blocks_second_apply(tmp_path, monkeypatch)`
+
+### `tests/unit/test_update_frida_gateway.py`
+
+> Updater contracts: idempotence, fail-closed version checking, and safe packaging.
+
+- `test_no_restart_when_all_files_already_current()`
+- `test_partial_update_only_changes_outdated_files()`
+- `test_unknown_remote_baseline_blocks_every_update()`
+- `test_package_has_exact_allowlisted_paths_and_hashes(tmp_path, monkeypatch)`
+- `test_previously_deployed_release_is_a_valid_upgrade_baseline()`
+- `test_browser_refresh_policy_keeps_short_access_tokens()`
+- `test_websocket_gateway_and_agent_hub_contract_are_deployed_together()` — "Prevent the exact frida 1012 shutdown TypeError seen on 2026-11-17."
 
 ### `tests/unit/test_users.py`
 
@@ -3359,23 +4414,158 @@ tests/
 - `test_mcp_server_info_reports_the_single_source()` — "The MCP client sees this one; it drifted independently of the HTTP API."
 - `test_no_stray_version_literals_in_the_gateway()` — "A new hardcoded copy is how the previous four accumulated."
 
-### `scripts/workerctl.py`
+### `tests/unit/test_worker_activation_api.py`
 
-> Stage 1: local registration and eight-hour, max-three-project Worker activations.
-> No polling, network dispatch or Executor permission is granted here.
+> Operator Worker activation must require a real admin and bound project.
 
-- `WorkerctlError`
-- `register(state, project, repository, branch, now)`
-- `enable(state, project, now)`
-- `disable(state, project, now)`
-- `list_projects(state, now)`
-- `default_state_file()`
-- `main(argv)`
-- Internals: `_locked_file`, `_read_state`, `_write_state`, `_validate_state`
+- `test_reject_untrusted_repository_values()`
+- `test_scope_only_cannot_activate_worker()` *(async function)*
+
+### `tests/unit/test_worker_admission.py`
+
+> Fail-closed Worker admission boundary tests.
+
+- `envelope()`
+- `test_canonical_digest_order_independent()`
+- `test_transport_identity_alone_cannot_admit()` *(async function)*
+- `test_missing_credentials_do_not_query_database()` *(async function)*
+
+### `tests/unit/test_worker_bootstrap.py`
+
+> Provisioning must never print or overwrite a machine credential.
+
+- `test_secret_created_owner_only(tmp_path)`
+- `test_owner_only_worker_token_file(monkeypatch, tmp_path)`
+- `test_missing_file_fails_closed(monkeypatch, tmp_path)`
+
+### `tests/unit/test_worker_dispatch_candidate.py`
+
+> Worker control requests cannot authorize themselves to execute.
+
+- `envelope()`
+- `test_exactly_one_selected_node_produces_non_authorizing_candidate()`
+- `test_test_maps_to_existing_task_mode()`
+- `test_unsupported_operation_never_becomes_execution_permission(operation)`
+- `test_ambiguous_node_selection_denied(targets)`
+- `test_payload_cannot_smuggle_execution_command()`
+- `test_project_mismatch_denied()`
+- `test_source_commit_must_be_immutable_full_sha()`
+- `test_candidate_is_immutable()`
+
+### `tests/unit/test_worker_execution_grant_api.py`
+
+> Admin boundary and request schema for independent preauthorization.
+
+- `test_request_rejects_arbitrary_fields()`
+- `test_request_rejects_unsupported_task_mode()`
+- `test_human_admin_required()`
+- `test_admin_denial_precedes_any_db_lookup()` *(async function)*
+- `test_duplicate_modes_rejected_before_db_lookup()` *(async function)*
+
+### `tests/unit/test_worker_execution_grants.py`
+
+> SQLite-backed authorization behavior, not mocked grant decisions.
+
+- `maker(tmp_path)` *(async function)*
+- `issue(maker, **changes)` *(async function)*
+- `test_requires_independent_human_authorization(maker)` *(async function)*
+- `test_only_analyze_and_test(maker)` *(async function)*
+- `test_grant_eight_hours_and_idempotence(maker)` *(async function)*
+- `test_conflicting_scope_requires_revoke(maker)` *(async function)*
+- `test_revoke_blocks_future_starts(maker)` *(async function)*
+- `test_requires_active_intake_lease(maker)` *(async function)*
+- `test_revoked_worker_cannot_issue(maker)` *(async function)*
+
+### `tests/unit/test_worker_gateway_forward.py`
+
+> Worker forwarding is opt-in and remains strictly Gateway-bound.
+
+- `observation()`
+- `envelope()`
+- `test_gateway_request_uses_https_and_separate_machine_token()`
+- `test_refuses_unsafe_gateway_url(url)`
+- `test_rejects_unexpected_gateway_ack()`
+
+### `tests/unit/test_worker_gateway_schema.py`
+
+> Database model invariants for the Worker transport ledger.
+
+- `test_worker_identity_is_disabled_by_default()`
+- `test_request_id_scoped_to_project()`
+- `test_worker_is_not_an_executor()`
+
+### `tests/unit/test_worker_intake.py`
+
+> HTTP intake remains fail-closed even with a valid-looking request.
+
+- `request()`
+- `test_no_worker_credential_is_denied()` *(async function)*
+- `test_invalid_envelope_rejected_before_lease_lookup()` *(async function)*
+
+### `tests/unit/test_worker_lease_grants.py`
+
+> Database-backed Worker lease grant tests (not a mock of the capacity gate).
+
+- `maker(tmp_path)` *(async function)*
+- `grant(factory, project, **opts)` *(async function)*
+- `test_requires_independent_operator_authorization(maker)` *(async function)*
+- `test_cap_is_global_for_distinct_projects(maker)` *(async function)*
+- `test_rollback_does_not_consume_slot(maker)` *(async function)*
+
+### `tests/unit/test_worker_leases.py`
+
+- `lease()`
+- `active(l, now, **kwargs)`
+- `test_valid_eight_hour_lease()`
+- `test_expiry_is_exclusive()`
+- `test_bad_binding_and_revocation()`
+- `test_window_cannot_be_extended()`
+- `test_naive_clock_fails_closed()`
+
+### `tests/unit/test_worker_leases_sqlite.py`
+
+> SQLite strips timezone information from persisted UTC lease timestamps.
+
+- `test_sqlite_lease_roundtrip()`
+
+### `tests/unit/test_worker_mission_correlations.py`
+
+> SQLite regression tests for non-executing Worker correlation reservations.
+
+- `maker(tmp_path)` *(async function)*
+- `test_reserve_then_replay_returns_same_row(maker)` *(async function)*
+- `test_scope_change_refused(maker)` *(async function)*
+- `test_expired_grant_cannot_reserve(maker)` *(async function)*
+- `test_revoked_grant_cannot_reserve(maker)` *(async function)*
+- `test_admission_digest_mismatch_is_rejected(maker)` *(async function)*
+- `test_no_admission_cannot_reserve(maker)` *(async function)*
+- `test_unsupported_mode_does_not_query_database()` *(async function)*
+
+### `tests/unit/test_worker_request.py`
+
+- `valid()`
+- `test_accepts_declared_shape()`
+- `test_rejects_unsafe(change)`
+- `test_all_mode_requires_empty_nodes()`
+
+### `tests/unit/test_worker_validated_requests.py`
+
+- `envelope(request_id)`
+- `observation(name)`
+- `test_immutable_blob_is_validated()`
+- `test_filename_mismatch_is_rejected()`
+- `test_shell_command_is_rejected()`
+
+### `tests/unit/test_worker_watch.py`
+
+- `test_observe_only_counts_json_files()`
+- `test_reject_code_branches(branch)`
+- `test_reject_oversized_request()`
+- `test_only_activated_projects(tmp_path)`
 
 ### `tests/unit/test_workerctl.py`
 
-> Stage-one validation of 8h TTL, cap of three, UTC, crash-safe file handling and competing CLI processes.
+> Stage-one Worker activation tests: no GitHub or Gateway network traffic.
 
 - `test_three_projects_allowed_but_fourth_refused()`
 - `test_exact_eight_hours_with_utc_and_local_offset()`
@@ -3395,644 +4585,51 @@ tests/
 - `test_path_default_is_platform_appropriate(monkeypatch, tmp_path)`
 - `test_clock_rewind_in_another_project_blocks_new_activations()`
 
-### `gateway/app/api/routes/password_recovery.py`
+### `tools/codexbridge-mcp-evidence.py`
 
-> Module indexed in the repository file tree; see source for runtime interfaces.
+> Run a sanitized, authenticated end-to-end MCP evidence probe.
 
-### `scripts/worker_watch.py`
-
-> Module indexed in the repository file tree; see source for runtime interfaces.
-
-### `tests/unit/test_iteration_runner.py`
-
-> Module indexed in the repository file tree; see source for runtime interfaces.
-
-### `tests/unit/test_worker_watch.py`
-
-> Module indexed in the repository file tree; see source for runtime interfaces.
+- **`NoRedirect`** *(class)*
+  - `redirect_request(self, req, fp, code, msg, headers, newurl)` *(method)*
+- `read_ini(path)`
+- `request(opener, url)`
+- `json_body(body)`
+- `header(headers, name)`
+- `write_json(path, value)`
+- `main()`
 
 ### `tools/codexbridge-user.py`
 
-> Module indexed in the repository file tree; see source for runtime interfaces.
+- `hash_password(password, iterations)`
+- `main()`
 
 ### `tools/iteration_runner.py`
 
-> Module indexed in the repository file tree; see source for runtime interfaces.
-
-### `scripts/worker_request.py`
-
-> Validates the strict worker transport contract without granting execution rights.
-
-### `tests/unit/test_worker_request.py`
-
-> Validates the strict worker transport contract without granting execution rights.
-
-### `tests/unit/test_worker_validated_requests.py`
-
-> Tests immutable control-request reads and fail-closed validation.
-
-### `tests/unit/test_worker_gateway_schema.py`
-
-> Verifies worker identity separation and per-project replay keys.
-
-### `gateway/app/services/worker_admission.py`
-
-> Worker identity and transport admission boundary; no task dispatch.
-
-### `tests/unit/test_worker_admission.py`
-
-> Worker identity and transport admission boundary; no task dispatch.
-
-### `gateway/app/services/worker_leases.py`
-
-> Checks the bounded Gateway activation window without granting access.
-
-### `tests/unit/test_worker_leases.py`
-
-> Checks the bounded Gateway activation window without granting access.
-
-### `gateway/app/services/worker_lease_grants.py`
-
-> Gateway-side lease-grant transaction and tests.
-
-### `tests/unit/test_worker_lease_grants.py`
-
-> Gateway-side lease-grant transaction and tests.
-
-### `gateway/app/api/routes/worker_activations.py`
-
-> Operator-authenticated, Gateway-bounded Worker activation endpoint.
-
-### `tests/unit/test_worker_activation_api.py`
-
-> Checks that activation requires a human administrative principal.
-
-### `gateway/app/api/routes/worker_intake.py`
-
-> Validates worker identity, live Gateway lease, and persistently records control requests without dispatch.
-
-### `tests/unit/test_worker_intake.py`
-
-> Ensures Worker intake rejects missing credentials and invalid envelopes.
-
-### `tests/unit/test_worker_gateway_forward.py`
-
-> Verifies opt-in transport forwarding and strict Gateway acknowledgement.
-
-### `scripts/worker_identity.py`
-
-> Worker deployment bootstrap and security checks.
-
-### `scripts/install-worker-systemd.sh`
-
-> Worker deployment bootstrap and security checks.
-
-### `tests/unit/test_worker_bootstrap.py`
-
-> Worker deployment bootstrap and security checks.
-
-### `scripts/diagnose_gateway_auth_evidence.py`
-
-> Runs sanitized remote Gateway authentication checks and publishes immutable evidence through the shared development-evidences publisher.
-
-### `scripts/activate_worker_evidence.py`
-
-> Activates the devel3 Worker through a local SSH tunnel and publishes sanitized evidence using development-evidences/publisher.py; admin password remains local to devel3.
-
-### SSH Git control branch transport
-
-> `scripts/worker_watch.py` reads public and private control branches through SSH Git, with credentials from the Worker service account; no GitHub API token is used. The Gateway machine token remains required for admission.
-
-### `scripts/worker_transport_evidence.py`
-
-> Executes a one-shot SSH/git Worker observation preflight on devel3 and publishes sanitized results through the shared development-evidences publisher.
-
-### `scripts/install-worker-user-systemd.sh`
-
-> Installs the unprivileged CodexBridge Worker as a `systemctl --user` service, using the developer's SSH Git identity and XDG directories, without sudo.
-
-### `scripts/migrate-worker-to-user.sh`
-
-> One-time migration of legacy system Worker state and machine credential to developer XDG directories; disables legacy unit without starting the new service.
-
-### `scripts/worker_user_preflight_evidence.py`
-
-> Checks the developer-owned systemd unit, migrated state and machine credential, legacy unit shutdown, and SSH Git access; publishes only sanitized booleans to development-evidences.
-
-### `scripts/worker_control_observation_evidence.py`
-
-> Validates active user-owned Git control-branch observation and publishes sanitized outcome; supports `CODEXBRIDGE_WATCHER_PATH` for verification before installation.
-
-### `scripts/worker_gateway_intake_evidence.py`
-
-> Runs an inert Git SSH control request through user Worker into Gateway intake once, publishing sanitized admission results to shared development-evidences.
-
-### `tests/unit/test_worker_leases_sqlite.py`
-
-> Verifies the SQLite UTC lease round-trip, eight-hour expiry, timezone-aware clock and Worker identity binding.
-
-### `gateway/app/services/worker_source_verification.py`
-
-> Checks that the requested SHA matches the branch tip in an operator-approved public GitHub repository.
-
-### `gateway/app/services/worker_dispatch_candidate.py`
-
-> Fail-closed, non-authorizing conversion of immutable Worker intake envelopes to single-Node analyze/test candidates. No dispatch.
-
-### `tests/unit/test_worker_dispatch_candidate.py`
-
-> Covers unsafe operations, ambiguous targets, injected parameters, immutable SHA, project binding and candidate immutability.
-
-### `docs/worker-dispatch.md`
-
-> Specifies staged intake-to-Mission/Executor dispatch gates, approval, idempotence and evidence contract.
-
-### `gateway/app/services/worker_execution_grants.py`
-
-> Serialized operator-only execution grants, valid for eight hours and restricted to analyze/test.
-
-### `gateway/app/api/routes/worker_execution_grants.py`
-
-> Human admin-only preauthorization and revocation, constrained by Node workspace binding, project policy and existing capability grants.
-
-### `tests/unit/test_worker_execution_grants.py`
-
-> SQLite-backed tests of issuance, repeat, expiry, revocation, scope and Worker lease enforcement.
-
-### `migrations/0023_worker_execution_grants.sql`
-
-> Persistent separate execution grants; never inferred from intake.
-
-### `tests/unit/test_worker_execution_grant_api.py`
-
-> Human-admin-only route checks, strict request schema and duplicate-mode rejection before database access.
-
-
-### `scripts/run_deploy_test_with_evidence.py`
-
-> Runs deployment validation commands and requires confirmed publication to the shared evidence repository before reporting success.
-
-### `tests/unit/test_deploy_test_evidence.py`
-
-> Regression tests for local-only logs, preserved exit status, publisher failure and exact remote acknowledgment.
-
-
-### `gateway/app/services/worker_mission_correlations.py`
-
-> Serializes durable, non-executing correlations between admitted Worker requests and future Mission/Task identities, rejecting inconsistent replays.
-
-### `tests/unit/test_worker_mission_correlations.py`
-
-> SQLite regression tests for exact replay, scope conflict, absent admission, grant expiry and revocation.
-
-
-### `scripts/diagnose_mvp_gateway.py`
-
-- `run()`
+> One-shot, reboot-safe iteration runner for CodexBridge projects.
+
+- **`RunnerError`** *(class)*
+- **`ProjectBusy`** *(class)* — "The checkout is in use or locally modified; cron should retry later."
+- **`Manifest`** *(class)*
+  - `load(cls, path)` *(method)*
+- `parse_time(value)`
+- `validate_token(value, name)`
+- `run(cmd)`
+- `git(repo, *args)`
+- `repo_root()`
+- `acquire_lock(repo)`
+- `utc_now()`
+- `tracked_dirty(repo)`
+- `pull_current_branch(repo)`
+- `safe_script(repo, rel)`
+- `command_for(script, args)`
+- `round_dir(repo, manifest)`
+- `result_json_path(repo, manifest)`
+- `result_log_path(repo, manifest)`
+- `is_completed(repo, manifest)`
+- `verify_ready_revision(repo, revision)`
+- `execute_round(repo, manifest)`
+- `atomic_write_json(path, data)`
+- `publish_result(repo, manifest, result)`
+- `terminal_result(repo, manifest, reason)`
 - `main()`
 
-### `scripts/run_agent_mvp_tests.py`
-
-- `git()`
-- `publisher_path()`
-- `publish()`
-- `main()`
-
-### `scripts/run_issue_138_evidence.py`
-
-- `git()`
-- `run_logged()`
-- `publisher_path()`
-- `publish()`
-- `network_probe()`
-- `main()`
-
-### `tests/integration/test_mcp_transport.py`
-
-- `_principal()`
-- `test_mcp_lifecycle_accepts_notifications_and_read_tool()`
-- `test_mcp_invalid_json_is_jsonrpc_parse_error()`
-- `test_mcp_non_object_json_is_jsonrpc_invalid_request()`
-- `test_mcp_authorization_refusals_are_structured_jsonrpc_errors()`
-- `test_mcp_configuration_http_exception_is_structured_without_http_500()`
-
-### `tests/unit/test_codexbridge_user.py`
-
-- `test_list_users_does_not_prompt_or_expose_password_hash()`
-
-### `tests/unit/test_db_session.py`
-
-- `test_sqlite_connection_waits_for_writers_and_uses_wal()`
-- `test_sqlite_memory_connection_keeps_memory_journal()`
-
-### `tests/unit/test_mvp_agent_ws_lifecycle.py`
-
-- `Socket()`
-- `Runner()`
-- `dispatch()`
-- `service_for()`
-- `test_dispatch_ack_precedes_result()`
-- `test_concurrent_duplicate_dispatch_does_not_restart_task()`
-
-### `tools/codexbridge-mcp-evidence.py`
-
-- `NoRedirect()`
-- `read_ini()`
-- `request()`
-- `json_body()`
-- `header()`
-- `write_json()`
-- `main()`
-
-### `scripts/diagnose_issue_138_admin.py`
-
-> Read-only staged timing of administrative login and /auth/me; never publishes credentials.
-
-- `read_credentials(path)`
-- `request(url)`
-- `diagnose(base, credential_file)`
-- `main()`
-
-### `tests/unit/test_issue_138_diagnostics.py`
-
-> Deterministic sanitized timing and credential-redaction regression tests.
-
-- `test_credentials_use_existing_admin_ini_without_exposing_password()`
-- `test_report_has_only_status_and_per_stage_timings()`
-- `test_rejected_login_does_not_call_me()`
-
-### `scripts/run_issue_138_baseline_evidence.py`
-
-> Publish read-only frida OAuth file hashes and historical Git baseline classifications through the shared development-evidences publisher.
-
-- `git()`
-- `parse_diagnostic()`
-- `publish()`
-- `main()`
-
-### `tests/unit/test_issue_138_baseline_evidence.py`
-
-> Contract tests for sanitized, read-only frida baseline evidence parsing.
-
-- `report()`
-- `test_complete_report_parses_only_known_fields()`
-- `test_diagnostic_missing_file_is_rejected()`
-- `test_incomplete_or_invalid_hash_is_rejected()`
-- `test_historical_version_requires_commit_id()`
-
-### `scripts/run_issue_138_stage_evidence.py`
-
-> Stages the guarded four-file OAuth patch and publishes the exact release ID through the central evidence publisher.
-
-- `parse_stage_output()`
-- `main()`
-
-### `tests/unit/test_issue_138_stage_evidence.py`
-
-> Validates complete staging provenance and rejects incomplete or duplicate release identifiers.
-
-- `test_stage_output_reports_single_release_and_commit()`
-- `test_stage_output_refuses_missing_or_multiple_provenance()`
-
-### `scripts/run_issue_138_apply_diagnosis.py`
-
-> Publish sanitized failure classification from the previous apply attempt and read-only remote Gateway health and OAuth module hashes.
-
-- `classify(raw)`
-- `inspect_remote()`
-- `main()`
-
-### `scripts/update_frida_gateway.py`
-
-> Idempotent one-command Gateway OAuth updater: deterministic tests, package transfer, remote baseline validation, backup, restart, rollback, health and published evidence.
-
-- `sha()`
-- `git()`
-- `git_file()`
-- `create_package()`
-- `run()`
-- `publish()`
-- `classify_installed()`
-- `operate_remote()`
-- `main()`
-
-### `tests/unit/test_update_frida_gateway.py`
-
-> Contract tests for idempotency, partial upgrades, baseline refusal and allowlisted Git package construction.
-
-- `test_no_restart_when_all_files_already_current()`
-- `test_partial_update_only_changes_outdated_files()`
-- `test_unknown_remote_baseline_blocks_every_update()`
-- `test_package_has_exact_allowlisted_paths_and_hashes()`
-
-### `agent/codex_bridge_agent/file_executor.py`
-
-> Deterministic, operator-profile-only local instruction file executor; atomic claims, bounded results and fail-closed crash recovery.
-
-- `process_once(inbox, config)` — Process pending files under an exclusive lock.
-- `main(argv=None)` — CLI entry point.
-
-### `tests/unit/test_file_executor.py`
-
-> Executes real, bounded subprocesses in disposable Git repositories to verify DONE, failure, timeout, deduplication, branch validation, recovery and concurrency.
-
-
-### `scripts/prove_file_executor.py`
-
-> Produces sanitized evidence after invoking the actual local file executor CLI twice, proving terminal DONE and no duplicate execution.
-
-- `main()` — Execute and verify the local file transport proof.
-
-### `agent/codex_bridge_agent/file_ws_adapter.py`
-
-> Converts an authorized Gateway WebSocket `task.dispatch` in TEST mode into a local deterministic file instruction; persists receipts and replays without rerunning.
-
-- `execute_file_dispatch(payload, *, config_path, inbox_path, approved_project_root)` — Gate, spool, execute and read the receipt.
-- `dispatch_file_task(payload, *, config_path, inbox_path, approved_project_root)` — Async adapter, executes off the event loop.
-
-### `tests/unit/test_file_negative_mvp.py`
-
-> Negative MVP acceptance tests: unauthorized modes and profiles, mismatched workspaces, unsafe configuration, exact replay, request ID collision, and interrupted-run fail-closed behavior.
-
-### `tests/unit/test_file_ws_adapter.py`
-
-> Tests the real AgentService dispatch path to the file executor using WebSocket envelope types, file receipts, replay and denials.
-
-### `scripts/align_file_agent_workspace.py`
-
-> Aligns only the already authorized CodexBridge project path in the live user Agent allowlist with the approved deterministic file-test workspace; private backup and strict branch/root checks.
-
-- `main()` — Verify the effective systemd Agent settings, restrict the target to the current worktree, and atomically update the existing project path.
-
-### `scripts/repair_unit_tests_profile.py`
-
-> Provisions an isolated local pytest interpreter and binds the existing operator-approved unit-tests profile without weakening the executor environment.
-
-- `main()` — Verify local runtime, provision missing dependencies, and atomically update only the profile interpreter.
-
-### `scripts/verify_file_dispatch_local.py`
-
-> Executes the locally approved file test profile through the real adapter and publishes a sanitized result for MVP troubleshooting.
-
-- `main()` — Reproduce deterministic file dispatch using the user's Agent settings and preserve evidence.
-
-### `scripts/diagnose_file_dispatch.py`
-
-> Read-only validation of the live user Agent's file-executor configuration, with sanitized results published to development-evidences.
-
-- `main()` — Inspect project allowlist, test capability, config, inbox permissions and workspace binding without running commands.
-
-### `scripts/enable_file_test_mvp.py`
-
-> Controlled pre-MVP Gateway authorization of TEST mode for codexbridge/devel3. Reads the active Gateway process database, grants only TEST, and publishes sanitized evidence.
-
-- `main()` — Apply minimal scoped authorization and enqueue evidence publication.
-
-### `scripts/diagnose_file_submit.py`
-
-> Read-only authorization diagnostic for Gateway TEST-mode submission. Publishes a sanitized authorization snapshot through development-evidences; it does not run the feature's unit tests.
-
-- `publish_diagnostic(result)` — Publish a filtered authorization result using the shared evidence publisher.
-- `main()` — Query effective permissions through SSH and report diagnostic status.
-
-### `scripts/run_file_ws_evidence.py`
-
-> Runs a bounded command with private logs and writes a sanitized manifest for success, failed exit, timeout, and spawn failure; queues the envelope through the existing development-evidences publisher.
-
-- `run_evidenced(command, *, feature, timeout, state_root, publisher)` — Execute and retain evidence regardless of subprocess exit status.
-- `main(argv=None)` — CLI interface for evidenced verification.
-
-### `tests/unit/test_file_ws_evidence.py`
-
-> Regression tests verifying local success, failed subprocess and timeout always produce a manifest and preserve the failure status.
-
-### `agent/codex_bridge_agent/evidence_reader.py`
-
-> Returns sanitized, bounded file-run evidence manifests from a private local state root without exposing raw logs, private paths or arbitrary filenames.
-
-- `list_evidence(*, state_root, project_id, feature, limit)` — Read project-specific recent evidence and locally claimed publication status.
-
-### `tests/unit/test_evidence_query.py`
-
-> Verifies manifest sanitization, traversal denial, evidence.query roundtrip, and matching gateway correlation.
-
-### `scripts/apply_pr145_gateway.py`
-
-> Privileged fail-closed two-module Gateway deployment with SHA-256 checks, atomic replacement, health polling, private backup and verified rollback.
-
-- `digest(path)`
-- `service_running()`
-- `healthy()`
-- `wait_healthy(seconds)`
-- `restart()`
-- `diagnosis(backup)`
-- `apply(stage)`
-- `main()`
-
-### `scripts/deploy_pr145_gateway_with_evidence.py`
-
-> Operator-side SSH deployment orchestration; publishes sanitized outcome to development-evidences through publisher.py.
-
-- `sha256(data)`
-- `git(*arguments)`
-- `verify_sources()`
-- `run(args, **kwargs)`
-- `publish(report, relative)`
-- `read_receipt(path)`
-- `main(argv)`
-
-### `tests/unit/test_pr145_gateway_deploy.py`
-
-> Deterministic tests for safe PR145 Gateway application, baseline denial, idempotency and rollback outcomes.
-
-### `scripts/codexbridge-deploy`
-
-> Single operator CLI for explicit Git release refs, read-only preflight, authorized apply and receipt recovery.
-
-### `scripts/codexbridge_deploy.py`
-
-> Ref selection and code-only release planning for the existing Gateway and Agent deployment controllers. Resolves origin branches to immutable commits without switching worktrees, checks installed digests and release boundaries.
-
-- `resolve_ref(ref)`
-- `runtime_tree(commit, target)`
-- `validate_range(base, desired, target)`
-- `agent_plan(base, desired, before, after)`
-- `gateway_plan(base, desired, before, after)`
-- `last_base(controller)`
-- `ensure_no_pending(controller)`
-- `main(argv)`
-
-### `tests/unit/test_unified_deploy.py`
-
-> Temporary Git repositories and mocked service tests for pinning, read-only planning, drift denial, exact apply and new-module rollback.
-
-### `scripts/deploy_gateway.py`
-
-> Canonical deploy entrypoint. Validates declarative release, stages over SSH, launches detached remote worker, reconciles receipts, publishes sanitized evidence.
-
-- `sha(raw)`
-- `run(argv, *, stdin, timeout)`
-- `ssh(command, *, stdin, timeout)`
-- `file_path(job_id)`
-- `read_manifest()`
-- `git(*args)`
-- `save(record)`
-- `load(job_id)`
-- `remote_dir(job_id)`
-- `preflight()`
-- `stage(job)`
-- `start_detached(job)`
-- `fetch_receipt(job)`
-- `publish(job)`
-- `reconcile(job)`
-- `main()`
-
-### `scripts/gateway_deploy_worker.py`
-
-> Detached root worker on frida. Verifies code-only manifest and baseline; applies patch with backup, readiness and rollback, persists receipt independent of terminal.
-
-- `digest(path)`
-- `active()`
-- `health()`
-- `ready(seconds)`
-- `restart()`
-- `journal_local(backup)`
-- `validate(stage)`
-- `install(source, destination, marker)`
-- `apply(stage)`
-- `write_receipt(stage, payload)`
-- `main()`
-
-### `tests/unit/test_canonical_gateway_deploy.py`
-
-> Isolation-based tests for canonical deploy, rollback, baseline denial, disconnected client, durable IDs, and unconfirmed publication.
-
-### `scripts/deploy_agent.py`
-
-> Canonical Agent deployment on devel3. Preflight active systemd workspace, stage pinned code, launch detached user service, recover receipt by ID and publish sanitized evidence.
-
-- `cmd(*args, timeout)`
-- `required(*args)`
-- `git(path, *args)`
-- `sha(data)`
-- `service_property(name)`
-- `source_bytes(commit, name)`
-- `preflight()`
-- `path_for(job_id)`
-- `save(job)`
-- `load(job_id)`
-- `stage(job, manifest)`
-- `start(job, directory)`
-- `fetch(job)`
-- `publish(job)`
-- `reconcile(job)`
-- `main(argv)`
-
-### `scripts/agent_release_worker.py`
-
-> Independent systemd-user worker updating bounded Python modules in the approved feature worktree via release commit; rollback by revert and service restart; local durable receipt.
-
-- `cmd(*args, cwd, timeout)`
-- `digest(path)`
-- `service_pid()`
-- `restart()`
-- `ready(previous_pid, seconds)`
-- `git(root, *args)`
-- `receipt(stage, payload)`
-- `apply(stage)`
-- `main()`
-
-### `tests/unit/test_deploy_agent.py`
-
-> Deterministic tests for deployment recovery, commit/revert, configuration and baseline gates, readiness and evidence publication failures.
-
-### `scripts/accept_pr145_interruption.py`
-
-> Controlled one-shot live Agent interruption observer; only restarts the user Agent for the specifically preauthorized running test request; checks fail-closed durable local interrupted receipt, and requires independent Gateway verification.
-
-- `systemctl(*args)`
-- `pid()`
-- `preflight(request_id, inbox, config, expected_root)`
-- `observe(request_id, old_pid, inbox, *, timeout, poll)`
-- `main(argv)`
-
-### `tests/unit/test_accept_pr145_interruption.py`
-
-> Mocked tests for the live Agent interruption observer's request-ID reuse, wrong-profile denial, restart trigger, durable failed receipt and safety.
-
-### `scripts/verify_agent_deploy_resume.py`
-
-> Read-only verification of published Agent deploy recovery: existing deployment ID, receipt, Git commit, release hashes, service PID and no mutation after `--resume`.
-
-- `checked(*args)`
-- `snapshot(job_id)`
-- `verify(job_id)`
-- `main(argv)`
-
-### `tests/unit/test_agent_resume_recovery.py`
-
-> Deterministic disconnected-client simulation with a detached receipt writer; ensures `--resume` never re-launches the worker, plus no-mutation and failure-gate tests.
-
-### `scripts/probe_agent_detached_worker.py`
-
-> Non-mutating real user-systemd detached-worker test: terminates only a client process after launch acknowledgment and requires a durable worker receipt, without restarting the live Agent.
-
-- `atomically_write(path, data)`
-- `validated_stage(stage)`
-- `probe_worker(stage)`
-- `probe_client(stage)`
-- `drill()`
-- `main(argv)`
-
-### `tests/unit/test_agent_detach_probe.py`
-
-> No-systemd safety tests for probe receipt, duplicate receipt refusal, stage path confinement and failed detached start.
-
-### `gateway/app/services/task_error_codes.py`
-
-> Issue #154: fail-closed, bounded allowlist of safe task failure categories emitted to MCP. Raw Agent exception text never crosses this boundary.
-
-- `task_failure_code(raw_error)`
-
-### `scripts/check_pr160_release_baseline.py`
-
-> Read-only PR #160 deployment preflight: verifies the installed Gateway and Agent file hashes, active services and clean Agent worktree before release staging.
-
-- `run`
-- `digest`
-- `main`
-
-### `tests/unit/test_gateway_new_file_release.py`
-
-> Regression tests for create-only Gateway module installation, exclusive file creation, rollback of newly-created modules, and drift protection.
-
-- `digest`
-- `entry`
-- `test_new_file_install_is_exclusive_and_preserves_owner_mode`
-- `test_rollback_only_deletes_new_file_when_hash_matches`
-- `test_new_file_creation_does_not_modify_existing_file`
-
-### `tests/unit/test_agent_pr160_release_profile.py`
-
-> Isolation tests for the PR145 and PR160 Agent release profiles, staged file boundaries, and rejection of mismatched manifests.
-
-- `test_agent_profiles_are_separate_and_bounded`
-- `test_agent_staging_uses_only_manifest_profile_files`
-- `test_worker_rejects_profile_path_mismatch_before_any_live_action`
-
-### `gateway/app/services/worker_dispatch.py`
-
-Serialized admission, execution gate, atomic correlation and queue-time revalidation.
-
-### `tests/integration/test_worker_dispatch.py`
-
-Worker admission, concurrent replay, Agent pin and MCP result integration tests.
-
-### `scripts/accept_worker_analyze.py`
-
-Operator-gated acceptance: publish an immutable Git request, observe twice using
-the Worker transport, consult MCP terminal result, and publish sanitized evidence.
-
-### `agent/codex_bridge_agent/execution_evidence.py`
-
-- `publish_execution_evidence(settings, project_id, task_id, mission_id, lifecycle, state)` — opt-in sanitized publisher integration.

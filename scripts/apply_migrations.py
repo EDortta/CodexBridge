@@ -101,6 +101,14 @@ def main() -> int:
     )
     parser.add_argument("--dry-run", action="store_true", help="Report pending migrations without applying them.")
     parser.add_argument(
+        "--only", action="append", default=[], metavar="FILENAME",
+        help="Apply only these explicitly named migrations (repeatable).",
+    )
+    parser.add_argument(
+        "--require-only", action="store_true",
+        help="With --only, fail closed if any other migration is pending.",
+    )
+    parser.add_argument(
         "--mark-applied",
         action="append",
         default=[],
@@ -124,6 +132,12 @@ def main() -> int:
         applied = {row[0] for row in connection.execute(text("select filename from schema_migrations"))}
 
     known = {path.name for path in files}
+    if args.require_only and not args.only:
+        parser.error("--require-only requires --only")
+    unknown_only = set(args.only) - known
+    if unknown_only:
+        print(f"No such migration: {', '.join(sorted(unknown_only))}", file=sys.stderr)
+        return 1
     for name in args.mark_applied:
         if name not in known:
             print(f"No such migration: {name}. Known: {', '.join(sorted(known))}", file=sys.stderr)
@@ -152,6 +166,15 @@ def main() -> int:
         return 0
 
     pending = [path for path in files if path.name not in applied]
+    if args.only:
+        other_pending = [path.name for path in pending if path.name not in args.only]
+        if args.require_only and other_pending:
+            print(
+                "Refusing selective migration while other migrations are pending: "
+                + ", ".join(other_pending), file=sys.stderr,
+            )
+            return 2
+        pending = [path for path in pending if path.name in args.only]
     if not pending:
         print(f"Up to date: {len(applied)} migration(s) already applied.")
         return 0

@@ -160,7 +160,27 @@ async def api(users_file, monkeypatch):
 
     app.dependency_overrides[get_session] = override
 
-    client = TestClient(app, raise_server_exceptions=False)
+    class SessionClient(TestClient):
+        """Compatibility adapter: old callers' Basic fixture now performs real login."""
+        def request(self, method, url, **kwargs):
+            headers = kwargs.get("headers") or {}
+            authorization = headers.get("Authorization", "")
+            if authorization.startswith("Basic "):
+                decoded = base64.b64decode(authorization[6:]).decode("utf-8")
+                username, password = decoded.split(":", 1)
+                login = super().get("/control/login")
+                csrf = login.text.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+                super().post(
+                    "/control/login",
+                    data={"username": username, "password": password, "csrf_token": csrf},
+                    headers={"Origin": settings.public_base_url},
+                )
+                headers = dict(headers)
+                headers.pop("Authorization", None)
+                kwargs["headers"] = headers
+            return super().request(method, url, **kwargs)
+
+    client = SessionClient(app, base_url="https://testserver", raise_server_exceptions=False)
     client.factory = factory  # type: ignore[attr-defined]
     yield client
     await engine.dispose()
@@ -226,15 +246,85 @@ async def grant(factory, *, node_id: str = "E1", project_id: str, capabilities: 
         await session.commit()
 
 
+def csrf_headers(api) -> dict[str, str]:
+    # A browser supplies Origin on fetch() automatically. TestClient does not,
+    # so include it explicitly; the control API must keep rejecting requests
+    # with a valid token from a different origin.
+    from gateway.app.core.config import settings
+
+    return {
+        "Origin": settings.public_base_url,
+        "X-CSRF-Token": api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE),
+    }
+
+
 # ---------------------------------------------------------------------------
 # GET /control — fleet list
 # ---------------------------------------------------------------------------
 
 
+async def test_control_login_sets_scoped_secure_session_and_csrf_cookies(api) -> None:
+    form = api.get("/control/login")
+    assert form.status_code == 200
+    csrf = form.text.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    login = api.post(
+        "/control/login",
+        data={"username": "admin", "password": PASSWORD, "csrf_token": csrf},
+        headers={"Origin": "https://codexbridge.inovacaosistemas.com.br"},
+        follow_redirects=False,
+    )
+    assert login.status_code == 303, login.text
+    assert login.headers["location"] == "/control", login.text
+    cookies = "\n".join(login.headers.get_list("set-cookie"))
+    assert "codexbridge_control=" in cookies and "Secure" in cookies and "HttpOnly" in cookies, login.text
+    assert "Path=/control" in cookies and "SameSite=lax" in cookies, login.text
+    assert "codexbridge_control_csrf=" in cookies and "HttpOnly" not in cookies.split("codexbridge_control_csrf=", 1)[1].split("\n", 1)[0], login.text
+    assert "Max-Age=28800" in cookies, login.text
+    authenticated = api.get("/control", follow_redirects=False)
+    assert authenticated.status_code == 200, authenticated.text
+
+
+async def test_control_login_derives_password_once_then_navigation_reuses_session(api, monkeypatch) -> None:
+    calls = 0
+    original = control_ui_routes.authenticate_async
+
+    async def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(control_ui_routes, "authenticate_async", counted)
+    form = api.get("/control/login")
+    csrf = form.text.split('name="csrf_token" value="', 1)[1].split('"', 1)[0]
+    login = api.post(
+        "/control/login",
+        data={"username": "admin", "password": PASSWORD, "csrf_token": csrf},
+        headers={"Origin": "https://codexbridge.inovacaosistemas.com.br"},
+        follow_redirects=False,
+    )
+    assert login.status_code == 303
+    assert api.get("/control").status_code == 200
+    assert api.get("/control/nodes").status_code == 200
+    assert calls == 1
+
+
+async def test_control_session_logout_revokes_reusable_session(api) -> None:
+    api.get("/control", headers=basic("admin"))
+    token = api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE)
+    logout = api.post(
+        "/control/logout",
+        data={"csrf_token": token},
+        headers={"Origin": "https://codexbridge.inovacaosistemas.com.br"},
+        follow_redirects=False,
+    )
+    assert logout.status_code == 303
+    assert api.get("/control").status_code == 401
+
+
 async def test_control_home_requires_a_credential(api) -> None:
     response = api.get("/control")
     assert response.status_code == 401
-    assert response.headers["www-authenticate"].startswith("Basic")
+    assert "Control session required" in response.text
 
 
 async def test_control_home_with_a_wrong_password_is_refused(api) -> None:
@@ -253,6 +343,31 @@ async def test_control_home_with_the_admin_scope_is_allowed(api) -> None:
     response = api.get("/control", headers=basic("admin"))
     assert response.status_code == 200
     assert "E1" in response.text
+
+
+async def test_control_navigation_marks_the_current_destination(api) -> None:
+    for path, current, inactive in (
+        ("/control", "Fleet", "Nodes"),
+        ("/control/nodes", "Nodes", "Fleet"),
+        ("/control/projects", "Projects", "Fleet"),
+        ("/control/decisions", "Decisions", "Fleet"),
+    ):
+        response = api.get(path, headers=basic("admin"))
+        assert response.status_code == 200
+        assert f'<a href="{path}" aria-current="page">{current}</a>' in response.text
+        nav = response.text.split("<nav>", 1)[1].split("</nav>", 1)[0]
+        assert nav.count('aria-current="page"') == 1
+        assert f'>{inactive}</a>' in response.text
+
+
+async def test_node_detail_has_nodes_navigation_breadcrumb_and_real_status_facts(api) -> None:
+    response = api.get("/control/nodes/E1", headers=basic("admin"))
+    assert response.status_code == 200
+    assert '<a href="/control/nodes" aria-current="page">Nodes</a>' in response.text
+    assert '<p class="breadcrumb"><a href="/control">Control</a> / <a href="/control/nodes">Nodes</a>' in response.text
+    for label in ("Connectivity", "Health", "Admission", "Inventory", "Heartbeat"):
+        assert label in response.text
+    assert "Capabilities &amp; engines" in response.text
 
 
 async def test_control_home_escapes_a_hostile_display_name(api) -> None:
@@ -322,6 +437,22 @@ async def test_control_node_detail_shows_the_candidate_resource_path(api) -> Non
     assert "/srv/projects/hub" in response.text
     title_line = response.text.split("<title>", 1)[1].split("</title>", 1)[0]
     assert "/srv/projects/hub" not in title_line
+
+
+async def test_control_node_detail_bounds_long_candidate_values_without_losing_access(api) -> None:
+    long_path = "/srv/" + ("very-long-project-directory-" * 8)
+    long_remote = "https://forge.example/" + ("nested/repository/" * 8)
+    await seed_resource(api.factory, resource_id="candidate-with-a-long-id-" + ("x" * 40), resource_path=long_path)
+    async with api.factory() as session:
+        resource = (await session.execute(select(DiscoveredResourceModel))).scalars().first()
+        resource.evidence_json = json.dumps({"remote_url": long_remote})
+        await session.commit()
+    response = api.get("/control/nodes/E1", headers=basic("admin"))
+    assert response.status_code == 200
+    assert f'title="{long_path}"' in response.text
+    assert f'title="{long_remote}"' in response.text
+    assert "Technical details" in response.text
+    assert "overflow-x: hidden" in response.text
 
 
 async def test_control_node_detail_paginates_discovered_candidates(api) -> None:
@@ -394,21 +525,11 @@ async def test_control_node_detail_mints_no_audit_event(api) -> None:
     assert len(after) == len(before)
 
 
-async def test_control_node_detail_embeds_a_real_bearer_token_for_its_own_fetch_calls(api) -> None:
-    """The page-scoped token is an ordinary row in the same table `/api/v1/**` reads.
-
-    Confirms the module docstring's claim literally: the token embedded in
-    the rendered page's `<script>` resolves to a live `oauth_access_tokens`
-    row, the same table `current_principal` (`gateway/app/api/auth.py`)
-    looks up for every `/api/v1/**` request.
-    """
+async def test_control_node_detail_does_not_embed_a_bearer_token(api) -> None:
     response = api.get("/control/nodes/E1", headers=basic("admin"))
     assert response.status_code == 200
-    token = response.text.split("const CB_TOKEN = ", 1)[1].split(";", 1)[0].strip('"')
-    async with api.factory() as session:
-        row = await store.get_oauth_access_token(session, token)
-    assert row is not None
-    assert row.user_id == "admin"
+    assert "CB_TOKEN" not in response.text
+    assert "Authorization: Bearer" not in response.text
 
 
 async def test_project_adopted_from_control_can_be_targeted_by_mcp_node_and_project(api) -> None:
@@ -427,18 +548,16 @@ async def test_project_adopted_from_control_can_be_targeted_by_mcp_node_and_proj
     )
     page = api.get("/control/nodes/E1", headers=basic("admin"))
     assert page.status_code == 200
-    token = page.text.split("const CB_TOKEN = ", 1)[1].split(";", 1)[0].strip('"')
-
     adopt = api.post(
-        "/api/v1/discovered-resources/candidate-1/adopt",
-        headers={"Authorization": f"Bearer {token}"},
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers=csrf_headers(api),
         json={
             "newProject": {"projectId": "adopted-project", "name": "Adopted Project"},
             "grantCapabilities": ["read"],
         },
     )
-    assert adopt.status_code == 200
-    assert adopt.json()["state"] == "authorized"
+    assert adopt.status_code == 200, adopt.text
+    assert adopt.json()["state"] == "authorized", adopt.text
 
     async with api.factory() as session:
         binding = (
@@ -488,6 +607,70 @@ async def test_project_adopted_from_control_can_be_targeted_by_mcp_node_and_proj
         assert task.executor_id == "E1"
 
 
+async def test_control_write_rejects_missing_invalid_and_cross_origin_csrf(api) -> None:
+    await seed_resource(api.factory, resource_id="candidate-1")
+    api.get("/control", headers=basic("admin"))
+    token = api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE)
+    payload = {"projectId": "adopted-project", "grantCapabilities": ["read"]}
+
+    missing = api.post(
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers={"Origin": "https://codexbridge.inovacaosistemas.com.br"},
+        json=payload,
+    )
+    assert missing.status_code == 403, missing.text
+
+    invalid = api.post(
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers={
+            "Origin": "https://codexbridge.inovacaosistemas.com.br",
+            "X-CSRF-Token": "not-the-cookie",
+        },
+        json=payload,
+    )
+    assert invalid.status_code == 403, invalid.text
+
+    cross_origin = api.post(
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers={"Origin": "https://evil.example", "X-CSRF-Token": token},
+        json=payload,
+    )
+    assert cross_origin.status_code == 403, cross_origin.text
+
+
+async def test_control_origin_explicit_port_is_exact_and_does_not_change_public_base_url(api, monkeypatch) -> None:
+    from gateway.app.core.config import settings
+
+    monkeypatch.setattr(settings, "control_origin_url", "https://control.example:8443")
+    api.get("/control", headers=basic("admin"))
+    token = api.cookies.get(control_ui_routes.CONTROL_CSRF_COOKIE)
+    payload = {"projectId": "adopted-project", "grantCapabilities": ["read"]}
+    allowed = api.post(
+        "/control/api/discovered-resources/missing/adopt", json=payload,
+        headers={"Origin": "https://control.example:8443", "X-CSRF-Token": token},
+    )
+    assert allowed.status_code != 403 or "Invalid request origin" not in allowed.text
+    for origin in ("https://control.example", "https://control.example:443", "https://evil.example:8443"):
+        rejected = api.post(
+            "/control/api/discovered-resources/missing/adopt", json=payload,
+            headers={"Origin": origin, "X-CSRF-Token": token},
+        )
+        assert rejected.status_code == 403
+    assert settings.public_base_url == "https://codexbridge.inovacaosistemas.com.br"
+
+
+async def test_control_write_rejects_a_session_without_decision_scope(api) -> None:
+    await seed_resource(api.factory, resource_id="candidate-1")
+    page = api.get("/control", headers=basic("alice"))
+    assert page.status_code == 403, page.text
+    response = api.post(
+        "/control/api/discovered-resources/candidate-1/adopt",
+        headers=csrf_headers(api),
+        json={"projectId": "adopted-project", "grantCapabilities": ["read"]},
+    )
+    assert response.status_code == 403, response.text
+
+
 # ---------------------------------------------------------------------------
 # GET /control/invite — see control_ui.py's own docstring
 # ---------------------------------------------------------------------------
@@ -524,10 +707,5 @@ async def test_control_invite_renders_active_form_for_admin(api) -> None:
     assert response.status_code == 200
     assert "<form" in response.text
     assert "displayNameHint" in response.text
-    assert "CB_TOKEN" in response.text
+    assert "CB_TOKEN" not in response.text
     assert "scripts/enroll_node.py" in response.text
-    token = response.text.split("const CB_TOKEN = ", 1)[1].split(";", 1)[0].strip('"')
-    async with api.factory() as session:
-        row = await store.get_oauth_access_token(session, token)
-    assert row is not None
-    assert row.user_id == "admin"

@@ -256,6 +256,21 @@
     recusa token expirado **ou revogado**, e é por ele que `/mcp` autentica —
     revogar do celular derruba também o acesso do ChatGPT;
   - refresh é de uso único. Reapresentar um já consumido revoga a concessão
+
+### Sessão do CodexBridge Control (`/control`)
+
+O painel web não usa mais Basic por requisição. O login deriva a senha uma vez
+e cria uma sessão opaca, de alta entropia, cujo cookie é `Secure`, `HttpOnly`,
+`SameSite=Lax` e limitado a `/control`. O banco guarda somente o hash do token
+na tabela própria `control_sessions`; ele não é um OAuth bearer e nunca é
+aceito por REST ou MCP. Cada navegação relê usuário habilitado, validade,
+revogação, idle TTL e RBAC sem PBKDF2. O logout é POST, protegido por token
+CSRF e validação de `Origin`/`Referer`, e revoga a linha server-side.
+
+O login rotaciona qualquer sessão apresentada. Há validade absoluta e de
+inatividade, páginas sensíveis usam `Cache-Control: no-store`, e o rate limit
+existente continua cobrindo `/control`. A migration `0025_control_sessions.sql`
+é necessária: esta mudança não é code-only em uma instalação existente.
     inteira: replay e roubo são indistinguíveis do lado do servidor, e a leitura
     segura da ambiguidade é roubo;
   - a rotação **não** estende o prazo do refresh. A concessão tem vida absoluta

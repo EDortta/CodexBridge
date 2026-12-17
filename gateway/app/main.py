@@ -205,10 +205,9 @@ app.include_router(authorizations_routes.router, dependencies=[Depends(RateLimit
 
 # CodexBridge Control's first server-rendered screens (issue #73 Stage 5,
 # `gateway/app/api/routes/control_ui.py`). Rate-limited like every other
-# route that touches a password: `control_ui.py`'s own auth re-derives the
-# HTTP Basic credential's PBKDF2 hash on *every* request, including plain
-# navigation and pagination, for the same "close the enumeration oracle"
-# reason `POST /oauth/authorize` carries this dependency. `/control` is
+# credential surface; login is the only Control request that derives PBKDF2.
+# Subsequent navigation resolves an opaque server-side session without
+# touching the password hash. `/control` is
 # deliberately NOT under `/api/v1` -- it is not part of the mobile contract
 # (`tests/contract/test_openapi_document.py`), the same way `/oauth/*` and
 # `/mcp` sit outside it.
