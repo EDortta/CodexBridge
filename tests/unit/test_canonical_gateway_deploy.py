@@ -132,6 +132,63 @@ def test_schema_migration_runs_after_staged_migration_is_installed(tmp_path, mon
     assert installed == [gateway_name, migration_name]
 
 
+def test_migration_runner_does_not_traverse_private_operator_stage(tmp_path, monkeypatch):
+    stage = tmp_path / "operator-private"
+    (stage / "scripts").mkdir(parents=True)
+    stage.chmod(0o700)
+    runner = stage / "scripts/apply_migrations.py"
+    runner.write_text("print('migration runner')\n")
+    root = tmp_path / "installed"
+    (root / "migrations").mkdir(parents=True)
+    (root / ".venv/bin").mkdir(parents=True)
+    (root / ".venv/bin/python").symlink_to(sys.executable)
+    selected = root / worker.CONTROL_MIGRATION
+    selected.write_text("create table control_sessions (id integer);\n")
+    (root / "migrations/0001_init.sql").write_text("-- already applied\n")
+    database = tmp_path / "database.sqlite3"
+    database.touch()
+    uid, gid = database.stat().st_uid, database.stat().st_gid
+    (stage / "manifest.json").write_text(json.dumps({
+        "migration_runner_sha256": checksum(runner.read_bytes()),
+        "files": [{"path": worker.CONTROL_MIGRATION,
+                   "target_sha256": checksum(selected.read_bytes())}],
+    }))
+    monkeypatch.setattr(worker, "DEST", root)
+    monkeypatch.setattr(worker, "database_path", lambda: database)
+    monkeypatch.setattr(worker.os, "geteuid", lambda: 0)
+    ownership = {}
+    monkeypatch.setattr(worker.os, "chown",
+                        lambda path, owner, group: ownership.update({path: (owner, group)}))
+    visited = []
+
+    def inspect_run(argv, **kwargs):
+        workspace = kwargs["cwd"]
+        visited.append(workspace)
+        copied_runner = Path(argv[1])
+        assert copied_runner == workspace / "scripts/apply_migrations.py"
+        assert stage not in copied_runner.parents
+        assert copied_runner.read_bytes() == runner.read_bytes()
+        assert {p.name for p in (workspace / "migrations").glob("*.sql")} == {
+            "0001_init.sql", "0025_control_sessions.sql",
+        }
+        assert kwargs["user"] == uid
+        assert kwargs["group"] == gid
+        assert kwargs["extra_groups"] == []
+        assert argv[-3:] == ["--only", "0025_control_sessions.sql", "--require-only"]
+        for path in (workspace, workspace / "scripts", workspace / "migrations"):
+            assert path.stat().st_mode & 0o777 == 0o750
+            assert ownership[path] == (-1, gid)
+        for path in (copied_runner, *list((workspace / "migrations").glob("*.sql"))):
+            assert path.stat().st_mode & 0o777 == 0o640
+            assert ownership[path] == (-1, gid)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(worker.subprocess, "run", inspect_run)
+    worker.apply_control_migration(stage)
+    assert len(visited) == 1 and not visited[0].exists()
+    assert stage.stat().st_mode & 0o777 == 0o700
+
+
 def test_schema_bundle_is_real_end_to_end_with_sqlite_and_runner(tmp_path, monkeypatch):
     """The schema profile exercises the real manifest, SQL and runner together."""
     stage = tmp_path / "home" / "esteban" / "codexbridge-staging" / "gw-20261216T160950Z-2aec819c"
