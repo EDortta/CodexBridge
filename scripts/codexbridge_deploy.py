@@ -112,11 +112,18 @@ def validate_range(base: str, desired: str, target: str, profile: str = PROFILE)
 
 
 def last_base(controller) -> str:
-    """Only a completed, remotely published unified release is a baseline."""
+    """Use the newest published Gateway release, including schema 0025.
+
+    The additive schema release is a valid predecessor for a later code-only
+    release: its receipt proves the same runtime was published and the
+    migration is already applied. Agent receipts remain excluded because this
+    controller is Gateway-only.
+    """
     candidates = []
     for path in controller.JOBS.glob("*.json"):
         job = json.loads(path.read_text())
-        if (job.get("release_profile") == PROFILE and job.get("state") == "success"
+        if (job.get("release_profile") in {PROFILE, SCHEMA_PROFILE}
+                and job.get("state") == "success"
                 and job.get("evidence") == "published"):
             candidates.append((job["id"], job.get("source_commit") or job.get("commit")))
     if not candidates:

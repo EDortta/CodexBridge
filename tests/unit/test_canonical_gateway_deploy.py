@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import deploy_gateway as client
+from scripts import codexbridge_deploy as canonical
 from scripts import gateway_deploy_worker as worker
 
 
@@ -333,6 +334,18 @@ def test_local_ids_and_resume_reference(tmp_path, monkeypatch):
     assert client.load(record["id"]) == record
     with pytest.raises(ValueError):
         client.file_path("../../secrets")
+
+
+def test_schema_additive_published_receipt_is_code_only_baseline(tmp_path, monkeypatch):
+    schema = {
+        "id": "gw-20261216T160950Z-2aec819c",
+        "release_profile": canonical.SCHEMA_PROFILE,
+        "state": "success",
+        "evidence": "published",
+        "source_commit": "a" * 40,
+    }
+    (tmp_path / (schema["id"] + ".json")).write_text(json.dumps(schema))
+    assert canonical.last_base(SimpleNamespace(JOBS=tmp_path)) == schema["source_commit"]
 
 
 def test_receipt_rejects_untrusted_values(tmp_path, monkeypatch):

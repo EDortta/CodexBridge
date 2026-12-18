@@ -150,7 +150,7 @@ import hmac
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -258,6 +258,36 @@ def _set_session_cookie(response: Response, token: str, ttl: int) -> None:
     )
 
 
+def _safe_return_to(value: str | None) -> str:
+    """Keep login redirects inside the Control origin."""
+    if not value:
+        return "/control"
+    parsed = urlsplit(value)
+    if parsed.scheme or parsed.netloc or not parsed.path.startswith("/control"):
+        return "/control"
+    return parsed.path + (f"?{parsed.query}" if parsed.query else "")
+
+
+def _login_redirect(request: Request) -> RedirectResponse:
+    target = _safe_return_to(request.url.path + (f"?{request.url.query}" if request.url.query else ""))
+    return RedirectResponse(
+        "/control/login?return_to=" + quote(target, safe="/?:=&"),
+        status_code=303,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def _control_page_principal(
+    request: Request, action: Action, session: AsyncSession,
+) -> AuthenticatedPrincipal | RedirectResponse:
+    try:
+        return await _control_principal(request, action, session)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            return _login_redirect(request)
+        raise
+
+
 async def _control_principal(
     request: Request, action: Action, session: AsyncSession,
 ) -> AuthenticatedPrincipal:
@@ -300,14 +330,15 @@ async def _control_principal(
 
 
 @router.get("/login", response_class=HTMLResponse)
-async def control_login_form() -> Response:
+async def control_login_form(return_to: str | None = Query(default=None)) -> Response:
     csrf = secrets.token_urlsafe(32)
-    response = HTMLResponse(f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><title>CodexBridge Control · Sign in</title></head>
-<body><main><h1>CodexBridge Control</h1><form method="post" action="/control/login">
-<input type="hidden" name="csrf_token" value="{html.escape(csrf)}">
+    destination = _safe_return_to(return_to)
+    response = HTMLResponse(f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CodexBridge Control · Sign in</title><style>{_BASE_CSS if "_BASE_CSS" in globals() else ""} body{{min-height:100vh;display:grid;place-items:center}}main{{width:min(28rem,calc(100% - 2rem));background:#fff;padding:2rem;border:1px solid #d9e0e6;border-radius:12px;box-shadow:0 8px 30px #10233118}}label{{display:grid;gap:.3rem;margin:1rem 0}}input{{width:100%}}button{{width:100%;margin-top:.5rem}}</style></head>
+<body><main><p class="muted">CodexBridge</p><h1>Control</h1><p class="hint">Sign in to manage the Gateway fleet.</p><form method="post" action="/control/login">
+<input type="hidden" name="csrf_token" value="{html.escape(csrf)}"><input type="hidden" name="return_to" value="{html.escape(destination)}">
 <label>Username <input name="username" autocomplete="username" required></label>
 <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
-<button type="submit">Sign in</button></form></main></body></html>''', headers={"Cache-Control": "no-store"})
+<button class="primary" type="submit">Sign in</button></form></main></body></html>''', headers={"Cache-Control": "no-store"})
     _set_csrf_cookie(response, csrf)
     return response
 
@@ -316,6 +347,7 @@ async def control_login_form() -> Response:
 async def control_login(
     request: Request, response: Response, username: str = Form(...),
     password: str = Form(...), csrf_token: str = Form(...),
+    return_to: str | None = Form(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     _require_csrf(request, csrf_token)
@@ -331,7 +363,7 @@ async def control_login(
         session, token=token, user_id=outcome.user.user_id, created_at=now,
         expires_at=now + timedelta(seconds=settings.control_session_absolute_ttl_seconds),
     )
-    redirect = RedirectResponse("/control", status_code=303, headers={"Cache-Control": "no-store"})
+    redirect = RedirectResponse(_safe_return_to(return_to), status_code=303, headers={"Cache-Control": "no-store"})
     _set_session_cookie(redirect, token, settings.control_session_absolute_ttl_seconds)
     _set_csrf_cookie(
         redirect, secrets.token_urlsafe(32),
@@ -514,6 +546,14 @@ pre code { background: none; padding: 0; }
 .breadcrumb a { color: var(--accent); }
 .page-header { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; }
 .page-header > * { min-width: 0; }
+.node-tabs { display: flex; gap: .35rem; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin: 1rem 0; }
+.node-tabs a { color: var(--accent); padding: .55rem .7rem; text-decoration: none; border-bottom: 3px solid transparent; }
+.node-tabs a[aria-current="page"] { color: var(--ink); border-color: var(--accent); font-weight: 700; }
+.node-card { display: block; color: inherit; text-decoration: none; transition: box-shadow .15s, transform .15s; }
+.node-card:hover, .node-card:focus-visible { box-shadow: 0 4px 16px #10233120; transform: translateY(-1px); outline: 3px solid #b9e3ff; }
+dialog { border: 0; border-radius: 10px; box-shadow: 0 12px 45px #10233140; max-width: min(34rem, calc(100% - 2rem)); padding: 1.2rem; }
+dialog::backdrop { background: #10233166; }
+dialog menu { display: flex; gap: .5rem; justify-content: flex-end; padding: 0; }
 .technical { color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
 .truncate { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .candidate-table th:nth-child(1) { width: 14%; } .candidate-table th:nth-child(2) { width: 10%; }
@@ -586,10 +626,19 @@ document.querySelectorAll(".control-adopt").forEach(function (form) {
     } catch (e) { form.dataset.busy = "false"; form.querySelectorAll("button").forEach(function (b) { b.disabled = false; }); reportError("err-" + resourceId, e.message); }
   });
 });
+document.querySelectorAll("[data-dialog-target]").forEach(function (button) {
+  button.addEventListener("click", function () {
+    const dialog = document.getElementById(button.dataset.dialogTarget);
+    if (dialog && typeof dialog.showModal === "function") dialog.showModal();
+  });
+});
+document.querySelectorAll("dialog .cancel-dialog").forEach(function (button) {
+  button.addEventListener("click", function () { button.closest("dialog").close(); });
+});
 document.querySelectorAll(".control-deny").forEach(function (form) {
   form.addEventListener("submit", async function (evt) {
     evt.preventDefault();
-    if (form.dataset.busy === "true" || !window.confirm("Deny this discovery candidate?")) return;
+    if (form.dataset.busy === "true") return;
     form.dataset.busy = "true"; form.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
     const resourceId = form.dataset.resourceId;
     try {
@@ -677,8 +726,9 @@ def _capability_checkboxes(*, checked: frozenset[Capability] = frozenset()) -> s
     boxes = []
     for capability in Capability:
         attr = " checked" if capability in checked else ""
+        label = {"read": "Read", "test": "Test", "modify": "Modify", "deliver": "Deliver"}.get(capability.value, capability.value)
         boxes.append(
-            f'<label><input type="checkbox" name="cap" value="{capability.value}"{attr} /> {capability.value}</label>'
+            f'<label><input type="checkbox" name="cap" value="{capability.value}"{attr} /> {label} <span class="muted">({capability.value})</span></label>'
         )
     return "\n      ".join(boxes)
 
@@ -731,7 +781,9 @@ async def control_home(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
-    principal = await _control_principal(request, permissions.NODES_READ, session)
+    principal = await _control_page_principal(request, permissions.NODES_READ, session)
+    if isinstance(principal, RedirectResponse):
+        return principal
     rows = await store.list_nodes(session)
 
     body_rows = []
@@ -742,11 +794,11 @@ async def control_home(
         stale_note = ' <span class="hint">(stale)</span>' if dto["inventoryStale"] else ""
         body_rows.append(
             f"""<tr>
-  <td><a href="/control/nodes/{_e(node.id)}">{_e(dto['displayName'])}</a></td>
-  <td>{_health_tag(dto['health'])}{stale_note}</td>
-  <td>{_e(admission)}</td>
-  <td>{pending if pending else '&mdash;'}</td>
-  <td>{_e(dto['agentVersion']) or '&mdash;'}</td>
+  <td colspan="5"><a class="node-card" href="/control/nodes/{_e(node.id)}">
+    <strong>{_e(dto['displayName'])}</strong> <span class="muted">{_e(dto['id'])}</span>
+    <span>{_health_tag(dto['health'])} · Admission: {_e(admission)} · Inventory: {_e('stale' if dto['inventoryStale'] else 'current')}{stale_note}</span>
+    <span class="muted">Pending candidates: {pending if pending else '&mdash;'} · Agent {_e(dto['agentVersion']) or '&mdash;'}</span>
+  </a></td>
 </tr>"""
         )
 
@@ -770,7 +822,9 @@ async def control_nodes(
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
     """Stable Nodes destination; the fleet remains the compact overview."""
-    principal = await _control_principal(request, permissions.NODES_READ, session)
+    principal = await _control_page_principal(request, permissions.NODES_READ, session)
+    if isinstance(principal, RedirectResponse):
+        return principal
     rows = await store.list_nodes(session)
     rendered = []
     for node, executor in rows:
@@ -794,7 +848,9 @@ async def control_projects(
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
     """Project dashboard using the same visibility and status calculations as JSON."""
-    principal = await _control_principal(request, permissions.PROJECTS_READ, session)
+    principal = await _control_page_principal(request, permissions.PROJECTS_READ, session)
+    if isinstance(principal, RedirectResponse):
+        return principal
     allowed = visible_projects(principal)
     projects = await store.list_projects(session)
     if allowed is not None:
@@ -854,7 +910,9 @@ async def control_decisions(
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
     """One administrative inbox; approval writes go through the real decision API."""
-    principal = await _control_principal(request, permissions.DECISIONS_READ, session)
+    principal = await _control_page_principal(request, permissions.DECISIONS_READ, session)
+    if isinstance(principal, RedirectResponse):
+        return principal
     projects = visible_projects(principal)
     rows = await store.list_decisions_page(session, project_ids=projects, decision_states=["pending"], limit=50)
     can_decide = permissions.is_allowed(principal, permissions.DECISIONS_DECIDE)
@@ -927,16 +985,24 @@ def _candidate_row(node_id: str, dto: dict, *, decidable: bool) -> str:
     actions = ""
     if decidable:
         actions = f"""
-    <form class="control-adopt" data-resource-id="{_e(dto['id'])}">
-      <input type="text" name="projectId" placeholder="existing projectId (optional)" size="16" />
-      <input type="text" name="newProjectId" placeholder="new projectId" size="14" />
-      <input type="text" name="newProjectName" placeholder="new project name" size="16" />
-      {_capability_checkboxes(checked=frozenset({Capability.READ, Capability.TEST}))}
-      <button type="submit">Adopt</button>
-    </form>
-    <form class="control-deny" data-resource-id="{_e(dto['id'])}">
-      <button type="submit">Deny</button>
-    </form>
+    <button type="button" data-dialog-target="adopt-{_e(dto['id'])}">Adopt</button>
+    <button type="button" class="danger" data-dialog-target="deny-{_e(dto['id'])}">Deny</button>
+    <dialog id="adopt-{_e(dto['id'])}" aria-labelledby="adopt-title-{_e(dto['id'])}">
+      <h3 id="adopt-title-{_e(dto['id'])}">Adopt {_e(dto.get('suggestedName') or 'candidate')}</h3>
+      <p class="hint">Choose an existing project or explicitly create a new one. Opening this dialog does not change Gateway state.</p>
+      <form class="control-adopt" data-resource-id="{_e(dto['id'])}">
+        <label>Existing project ID <input type="text" name="projectId" placeholder="project id" /></label>
+        <p class="muted">Or new project</p>
+        <label>Project ID <input type="text" name="newProjectId" placeholder="new project id" /></label>
+        <label>Project name <input type="text" name="newProjectName" placeholder="new project name" /></label>
+        <fieldset class="capabilities"><legend>Capabilities to grant</legend>{_capability_checkboxes(checked=frozenset({Capability.READ, Capability.TEST}))}</fieldset>
+        <menu><button type="button" class="cancel-dialog">Cancel</button><button class="primary" type="submit">Confirm adoption</button></menu>
+      </form>
+    </dialog>
+    <dialog id="deny-{_e(dto['id'])}" aria-labelledby="deny-title-{_e(dto['id'])}">
+      <h3 id="deny-title-{_e(dto['id'])}">Deny candidate?</h3><p>This explicit confirmation records the denial for this discovery.</p>
+      <form class="control-deny" data-resource-id="{_e(dto['id'])}"><menu><button type="button" class="cancel-dialog">Cancel</button><button class="danger" type="submit">Confirm denial</button></menu></form>
+    </dialog>
     <div class="error" id="err-{_e(dto['id'])}"></div>
     """
     technical = f'''<div class="technical-block">
@@ -945,7 +1011,7 @@ def _candidate_row(node_id: str, dto: dict, *, decidable: bool) -> str:
       <span class="technical"><strong>Remote</strong> {_compact(dto.get("remoteUrl"))}</span>
     </div>'''
     return f"""<tr>
-  <td data-label="Candidate"><code title="{_e(dto['id'])}">{_e(dto['id'])}</code><br>{_compact(dto.get('suggestedName'), limit=30)}</td>
+  <td data-label="Candidate"><strong>{_e(dto.get('suggestedName') or 'Unnamed project')}</strong><br><span class="technical">UUID: <code title="{_e(dto['id'])}">{_e(dto['id'])}</code></span></td>
   <td data-label="State">{_e(dto['state'])}</td>
   <td data-label="Technical details">{technical}</td>
   <td data-label="Actions"><div class="action-stack">{actions}</div></td>
@@ -981,8 +1047,14 @@ def _authorization_section(
         rendered = []
         for project_id in project_ids:
             row = active.get(project_id)
-            caps = ", ".join(_e(c) for c in (row or {}).get("capabilities") or []) or "&mdash;"
-            granted_by = _e((row or {}).get("grantedBy")) or "&mdash;"
+            granted_caps = (row or {}).get("capabilities") or []
+            caps = (
+                '<span class="tag tag-ok">Granted</span> '
+                + ", ".join(_e(c) for c in granted_caps)
+                if row is not None else
+                '<span class="tag tag-unknown">Not granted</span>'
+            )
+            granted_by = _e((row or {}).get("grantedBy")) if row is not None else "Unknown"
             manage_controls = ""
             if can_manage:
                 revoke_button = (
@@ -1002,7 +1074,7 @@ def _authorization_section(
             rendered.append(
                 f"""<tr>
   <td>{_e(names.get(project_id, project_id))} <span class="hint">({_e(project_id)})</span></td>
-  <td>{caps}</td>
+  <td><strong>{caps}</strong><br><span class="muted">Only explicit project authorization is shown here; node announcements are not grants.</span></td>
   <td>{granted_by}</td>
   <td>{manage_controls}</td>
 </tr>"""
@@ -1035,9 +1107,14 @@ async def control_node_detail(
     request: Request,
     cursor: str | None = Query(default=None),
     state: str | None = Query(default=None),
+    tab: str = Query(default="overview"),
     session: AsyncSession = Depends(get_session),
 ) -> HTMLResponse:
-    principal = await _control_principal(request, permissions.NODES_READ, session)
+    principal = await _control_page_principal(request, permissions.NODES_READ, session)
+    if isinstance(principal, RedirectResponse):
+        return principal
+    if tab not in {"overview", "capabilities", "candidates", "authorizations"}:
+        raise HTTPException(status_code=400, detail="Unknown node tab.")
     row = await store.get_node(session, node_id)
     if row is None:
         raise HTTPException(status_code=404, detail="No such node.")
@@ -1049,9 +1126,31 @@ async def control_node_detail(
     can_manage_auth = permissions.is_allowed(principal, permissions.NODES_AUTHORIZATIONS_MANAGE)
 
     token = ""
+    dtos: list[dict] = []
+
+    tab_items = (
+        ("overview", "Overview / Details"),
+        ("capabilities", "Capabilities & Engines"),
+        ("candidates", "Discovered Candidates"),
+        ("authorizations", "Authorizations"),
+    )
+    tab_links = []
+    for key, label in tab_items:
+        query = f"?tab={key}"
+        if key == "candidates":
+            preserved = []
+            if cursor:
+                preserved.append(f"cursor={quote(cursor, safe='')}")
+            if state:
+                preserved.append(f"state={quote(state, safe='')}")
+            if preserved:
+                query += "&" + "&".join(preserved)
+        current = ' aria-current="page"' if tab == key else ""
+        tab_links.append(f'<a class="node-tab" href="/control/nodes/{_e(node_id)}{query}"{current}>{label}</a>')
+    tabs = '<nav class="node-tabs" aria-label="Node sections">' + "".join(tab_links) + "</nav>"
 
     candidates_section = ""
-    if can_view_candidates:
+    if tab == "candidates" and can_view_candidates:
         scope = pagination.scope_digest(f"/control/nodes/{node_id}/discovered-resources", {"state": state})
         after_id = None
         if cursor:
@@ -1074,7 +1173,7 @@ async def control_node_detail(
         if info["hasMore"] and info["nextCursor"]:
             state_qs = f"&state={_e(state)}" if state else ""
             next_link = (
-                f'<p><a href="/control/nodes/{_e(node_id)}?cursor={_e(info["nextCursor"])}{state_qs}">'
+                f'<p><a href="/control/nodes/{_e(node_id)}?tab=candidates&cursor={_e(info["nextCursor"])}{state_qs}">'
                 "Next page &rarr;</a></p>"
             )
         candidates_section = f"""
@@ -1089,14 +1188,14 @@ async def control_node_detail(
                 '<p class="warn">This account can view candidates but lacks '
                 "<code>nodes.discoveries.decide</code> — Adopt/Deny controls are hidden.</p>"
             )
-    else:
+    elif tab == "candidates":
         candidates_section = (
             '<h2>Discovered candidates</h2><p class="warn">This account lacks '
             "<code>nodes.discoveries.read</code> — candidates are hidden.</p>"
         )
 
     authorization_section = ""
-    if can_view_candidates:
+    if tab == "authorizations" and can_view_candidates:
         # Every project this node has an adoption or an active authorization
         # for: the candidates just fetched contribute adopted-but-maybe-not-
         # yet-authorized project ids (an `ADOPTED` row with no capability
@@ -1105,7 +1204,7 @@ async def control_node_detail(
         # authorizations_for_node` contributes the source of truth for what
         # is actually granted. Neither alone is the full set an operator
         # needs to see.
-        adopted_ids = {d["projectId"] for d in dtos if d.get("projectId")}
+        adopted_ids = set(await store.list_adopted_project_ids_for_node(session, node_id))
         active_rows = await store.list_active_authorizations_for_node(session, node_id)
         active = {row.project_id: _authorization_dto(row) for row in active_rows}
         project_ids = sorted(adopted_ids | set(active.keys()))
@@ -1113,14 +1212,14 @@ async def control_node_detail(
         authorization_section = _authorization_section(
             node_id, project_ids=project_ids, active=active, names=names, can_manage=can_manage_auth
         )
-    else:
+    elif tab == "authorizations":
         authorization_section = (
             '<h2>Authorizations</h2><p class="warn">This account lacks '
             "<code>nodes.discoveries.read</code> — authorizations are hidden.</p>"
         )
 
     script = ""
-    if can_decide or can_manage_auth:
+    if tab in {"candidates", "authorizations"} and (can_decide or can_manage_auth):
         # `json.dumps`, not Python's `!r`: `token` is server-generated and
         # already URL-safe, but `node_id` is operator-chosen text with no
         # character allowlist (see `_candidate_row`'s docstring) -- `json.
@@ -1134,10 +1233,12 @@ async def control_node_detail(
         )
 
     breadcrumbs = f'<p class="breadcrumb"><a href="/control">Control</a> / <a href="/control/nodes">Nodes</a> / <strong>{_e(dto["displayName"])}</strong></p>'
+    overview = _node_status_section(dto) + "<h2>Overview / Details</h2><p class=\"hint\">Connectivity, admission, health and inventory facts are computed from the node registry and its latest executor observation.</p>"
     body = f"""
     <div class="page-header"><div><h1>{_e(dto['displayName'])}</h1><p class="technical">Node id: <code title="{_e(node.id)}">{_e(node.id)}</code></p></div></div>
-    {_node_status_section(dto)}
-    {_capabilities_section(dto)}
+    {tabs}
+    {overview if tab == "overview" else ""}
+    {_capabilities_section(dto) if tab == "capabilities" else ""}
     {candidates_section}
     {authorization_section}
     {script}

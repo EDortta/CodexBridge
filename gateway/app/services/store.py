@@ -2090,6 +2090,23 @@ async def list_active_authorizations_for_node(
     return list(result.scalars().all())
 
 
+async def list_adopted_project_ids_for_node(
+    session: AsyncSession, node_id: str
+) -> list[str]:
+    """Project ids adopted on a node, without loading candidate details."""
+    result = await session.execute(
+        select(DiscoveredResourceModel.project_id)
+        .where(
+            DiscoveredResourceModel.node_id == node_id,
+            DiscoveredResourceModel.project_id.is_not(None),
+            DiscoveredResourceModel.state.in_(("adopted", "authorized")),
+        )
+        .distinct()
+        .order_by(DiscoveredResourceModel.project_id)
+    )
+    return [project_id for (project_id,) in result.all() if project_id]
+
+
 async def get_project_names(session: AsyncSession, project_ids: list[str]) -> dict[str, str]:
     """`{project_id: name}` for the given ids, silently dropping unknown ones.
 
